@@ -7,7 +7,7 @@ on:
 
 jobs:
   swift:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - name: Verify generated config defaults
@@ -43,7 +43,7 @@ jobs:
           test ! -e dist/mx3-lite.app/Contents/Resources/default-config.json
 
   release-archives:
-    runs-on: macos-14
+    runs-on: macos-15
     strategy:
       matrix:
         arch: [arm64, x86_64]

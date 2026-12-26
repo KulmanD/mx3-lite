@@ -50,7 +50,7 @@ the worker used **0.000% of one CPU core** and its memory stayed flat.
 | Idle CPU | `0.000%` | No CPU time or wakeup growth was recorded during the idle test |
 | Worker memory | about `10.6 MB` RSS | The memory reported for the worker stayed flat |
 | Physical memory footprint | about `3.4 MB` | The smaller physical footprint also stayed flat |
-| Worker file size | `0.43 MB` | The complete release helper is smaller than half a megabyte |
+| Worker file size | `0.58 MB` | The complete release helper is a little over half a megabyte |
 | Core code segment | `0.21 MB` | Equal to the frozen performance baseline |
 | Worker threads | `2` | Stable throughout the test |
 | Idle wakeups | `0` | No recorded background wakeups |
@@ -70,19 +70,20 @@ for the test environment, method, limitations, and feature by feature evidence.
 
 | Control | What it does |
 | --- | --- |
-| Move left while holding the gesture button | Switch desktops; direction can be reversed in Settings |
-| Move right while holding the gesture button | Switch desktops; direction can be reversed in Settings |
+| Move left while holding the gesture button | Switch to the desktop on the right |
+| Move right while holding the gesture button | Switch to the desktop on the left |
 | Move up while holding the gesture button | Open Mission Control |
-| Move down while holding the gesture button | Send Control + Down, or disable the action |
-| Back button | Send Command + `[` |
-| Forward button | Send Command + `]` |
+| Move down while holding the gesture button | Show the windows of the current app |
+| Click the gesture button | Nothing, until you choose an action |
+| Back and Forward buttons | Navigate in the way the app in front expects |
 | Main wheel | Reverse direction, adjust speed, and smooth movement |
 | Ratchet and free spin modes | Dampen sudden bursts and limit large steps |
 | Settings app | Start or stop the worker and change gesture, button, and scroll settings |
 | Diagnostics | Check permissions, configuration, worker status, and mouse detection without changing anything |
 | Terminal tools | Optional `mxmaster` command, event inspector, live debug, and direct shortcut tests |
 
-Only one action is sent during each gesture button hold. The default movement
+Each slide and the click can be set to a different action, or to do nothing, in
+Settings. The table shows the defaults. Only one action is sent during each gesture button hold. The default movement
 threshold is intentionally conservative to reduce accidental desktop switches.
 
 ## Compatibility and validation
@@ -149,7 +150,8 @@ The app is installed to `~/Applications/mx3-lite.app`. The optional terminal
 wrapper is installed to `/usr/local/bin/mxmaster` and may ask for an administrator
 password. Use `bash scripts/install-app.sh --skip-wrapper` to install only the app.
 
-Local source builds use ad hoc signing. On first launch, macOS may require you to
+Local source builds use ad hoc signing unless you create a local certificate, as
+described under [macOS permissions](#macos-permissions). On first launch, macOS may require you to
 Control click `mx3-lite.app`, choose **Open**, and confirm **Open**. Do not disable
 Gatekeeper globally.
 
@@ -164,8 +166,22 @@ shortcuts.
 4. If macOS lists the bundled `mx3-lite` helper separately, enable that entry too.
 5. Quit and reopen the app after changing permissions.
 
-The exact executable you run must have permission. Rebuilding or moving the app
-can cause macOS to request permission again.
+The exact executable you run must have permission. Without a signing certificate,
+macOS ties the permission to one build. After you rebuild, mx3-lite can still look
+enabled while macOS refuses it, and the worker will not start. Remove mx3-lite from
+both lists, then add it again.
+
+To keep the permissions across rebuilds, create a certificate once and reinstall:
+
+```sh
+bash scripts/create-signing-identity.sh
+bash scripts/install-app.sh
+```
+
+This adds a self-signed certificate named `mx3-lite Local Signing` to your login
+keychain. Every later build on this Mac is signed with it. Grant both permissions
+one more time after the first install that uses it. It works only for local builds
+and does not replace Developer ID signing.
 
 ## Using the app
 
@@ -193,16 +209,16 @@ have not been saved.
 | Setting | Guidance |
 | --- | --- |
 | Movement threshold | Start at `220`; lower triggers sooner, higher reduces accidental actions |
-| Desktop direction | Reverse left/right if desktop movement feels opposite to the gesture |
-| Down gesture | Choose Control + Down or disable it |
+| Gesture actions | Choose what each slide and a click do: switch desktop, Mission Control, App windows, Show desktop, or nothing |
 | Button IDs | Defaults are gesture `5`, back `3`, forward `4`; an empty value disables a mapping |
 | Scroll transform | Keep **MX Master only** selected so the MacBook trackpad is unchanged |
 | Wheel direction | Reverse vertical or horizontal scrolling independently |
 | Multiplier and acceleration | Keep both at `1.0` until basic direction feels correct |
-| Balanced (EMA) | Recommended responsive smoothing; factor `0.35` is the default |
+| Display-paced | Default for new setups. A vertical wheel notch starts immediately, then the remaining movement follows the display refresh |
+| Balanced (EMA) | Smooths each incoming event. Start with factor `0.35` |
 | Dampen free spin spikes | Useful when large free spin bursts travel too far |
 | Inertia | Experimental and optional; it can feel less immediate |
-| Action backend | Keep **System Events** selected; CGEvent equivalence remains unqualified |
+| Action backend | **CGEvent** is the default and responds faster. Try **System Events** if a gesture does nothing |
 
 Use **Run diagnostics** if gestures or scrolling do not work. Diagnostics are
 read only: they do not change settings or send mouse or keyboard actions.
@@ -217,7 +233,7 @@ is `5` or use inspector mode from the [technical guide](config/README.md).
 
 ### Desktop direction is wrong
 
-Change **Reverse left and right desktop direction**, save, and restart the worker.
+Swap the actions for **Slide left** and **Slide right**, save, and restart the worker.
 
 ### Gestures trigger too easily
 
@@ -230,7 +246,7 @@ fallback that intentionally changes trackpad scrolling too.
 
 ### Scrolling feels delayed or too strong
 
-Keep **Balanced (EMA)** selected and reduce its factor, or disable smoothing.
+Try **Balanced (EMA)** and adjust its factor, or disable smoothing.
 Return Multiplier and Acceleration to `1.0` before tuning other values.
 
 ## Privacy and architecture
@@ -243,10 +259,11 @@ leave only the worker running.
 - Configuration stays in
   `~/Library/Application Support/mx3-lite/config.json`.
 - Configuration is read once when the worker starts.
-- Scroll events are modified and returned in place rather than reposted.
-- Smoothing keeps a small fixed amount of state and uses no background timer in
-  the normal EMA or spike damping modes.
-- System Events is launched only when a mapped action actually fires.
+- Display-paced smoothing starts on vertical MX Master wheel input and schedules
+  the remaining movement on display refreshes. It stops the display link when the
+  movement drains. Other smoothing modes transform events in place.
+- Keyboard actions are posted directly with CGEvent. The optional System Events
+  backend starts a helper process only when a mapped action fires.
 - There is no telemetry, runtime network path, updater, login item, launch agent,
   normal mode log file, or automatic worker start.
 
@@ -266,7 +283,7 @@ work is not represented as complete:
 
 - Official Developer ID signing, notarization, stapling, and clean machine tests
 - A fixed combined active input CPU and latency benchmark
-- Qualification of CGEvent as an equivalent action backend
+- Measured latency and reliability of the CGEvent action backend
 - DPI, SmartShift, HID++ hardware configuration, profiles, and firmware support
 - Broad validation across every MX Master model, connection type, and macOS release
 

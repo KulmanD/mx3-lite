@@ -2,13 +2,12 @@ import CoreGraphics
 import Foundation
 
 final class ScrollDebugger {
-    private let config: AppConfig
     private let logger: DebugLogger
     private let mxMasterRegistry: MXMasterDeviceRegistry
-    private let scrollTransformer = ScrollTransformer()
+    private let scrollTransformer: ScrollTransformer
 
     init(config: AppConfig, logger: DebugLogger, mxMasterRegistry: MXMasterDeviceRegistry) {
-        self.config = config
+        self.scrollTransformer = ScrollTransformer(config: config)
         self.logger = logger
         self.mxMasterRegistry = mxMasterRegistry
     }
@@ -18,7 +17,7 @@ final class ScrollDebugger {
             return
         }
 
-        if let result = scrollTransformer.apply(to: event, config: config, mxMasterRegistry: mxMasterRegistry, captureDebug: true) {
+        if let result = scrollTransformer.apply(to: event, mxMasterRegistry: mxMasterRegistry, captureDebug: true) {
             logger.log(result.debugDescription(prefix: "debug-scroll"))
         }
     }
@@ -130,6 +129,30 @@ struct ScrollTransformResult {
 final class ScrollTransformer {
     static let sequenceIdleGap: CGEventTimestamp = 200_000_000
 
+    private let config: AppConfig
+    private let multiplier, ratchet, acceleration, deadzone, maxStep: Double
+    private let factor, incomingWeight, releaseFactor, stateLimit, knee: Double
+    private let neutralAmplitude: Bool
+
+    init(config: AppConfig) {
+        self.config = config
+        func finite(_ value: Double, _ fallback: Double) -> Double {
+            value.isFinite ? value : fallback
+        }
+        multiplier = finite(config.scrollMultiplier, 1)
+        ratchet = finite(config.ratchetStepMultiplier, 1)
+        acceleration = finite(config.scrollAcceleration, 1)
+        neutralAmplitude = multiplier == 1 && ratchet == 1 && acceleration == 1
+        deadzone = max(0, finite(config.scrollDeadzone, 0))
+        maxStep = max(0, finite(config.maxScrollStep, ConfigDefaults.maxScrollStep))
+        let smoothing = finite(config.smoothScrollFactor, 0.35)
+        factor = min(0.95, max(0, smoothing))
+        incomingWeight = 1 - factor
+        releaseFactor = min(1, max(0.1, 1 - smoothing))
+        stateLimit = max(64, maxStep * 4)
+        knee = maxStep * min(1, max(0, finite(config.freeSpinDamping, 0.75)))
+    }
+
     private var previousAxis1 = 0.0
     private var previousAxis2 = 0.0
     private var inertiaCarryAxis1 = 0.0
@@ -162,36 +185,24 @@ final class ScrollTransformer {
     @discardableResult
     func apply(
         to event: CGEvent,
-        config: AppConfig,
         mxMasterRegistry: MXMasterDeviceRegistry,
         captureDebug: Bool
     ) -> ScrollTransformResult? {
+        let mode = config.scrollTransformMode
+        let connected = (captureDebug || mode == .mxMasterOnly) && mxMasterRegistry.mayOwnScroll(event)
+        if !captureDebug && (mode == .disabled || (mode == .mxMasterOnly && !connected)) {
+            return nil
+        }
+        let continuousField = event.getIntegerValueField(.scrollWheelEventIsContinuous)
+        let isContinuous = continuousField != 0
+        let shouldTransform = Self.shouldTransform(mode: mode, classifiedAsMXMaster: connected && !isContinuous)
+        guard shouldTransform || captureDebug else { return nil }
+
         let rawAxis1 = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
         let rawAxis2 = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
-        let classification = captureDebug ? mxMasterRegistry.classify(scrollEvent: event) : nil
-        let classifiedAsMXMaster: Bool
-        let passThroughReason: String
-
-        switch config.scrollTransformMode {
-        case .disabled:
-            classifiedAsMXMaster = false
-            passThroughReason = "scrollTransformMode disabled"
-        case .global:
-            classifiedAsMXMaster = false
-            passThroughReason = "global mode"
-        case .mxMasterOnly:
-            classifiedAsMXMaster = captureDebug ? (classification?.isMXMaster ?? false) : mxMasterRegistry.isMXMasterScrollEvent(event)
-            passThroughReason = classification?.reason ?? "mxMasterOnly"
-        }
-        let shouldTransform = ScrollTransformer.shouldTransform(
-            mode: config.scrollTransformMode,
-            classifiedAsMXMaster: classifiedAsMXMaster
-        )
-
-        guard shouldTransform else {
-            guard captureDebug, let classification else {
-                return nil
-            }
+        if !shouldTransform {
+            let classification = mxMasterRegistry.classify(event, isContinuous: isContinuous)
+            let passThroughReason = mode == .disabled ? "scrollTransformMode disabled" : classification.reason
             let unchangedAxis1 = Double(rawAxis1)
             let unchangedAxis2 = Double(rawAxis2)
             return makeResult(
@@ -208,7 +219,7 @@ final class ScrollTransformer {
                 afterClampAxis2: unchangedAxis2,
                 finalAxis1: rawAxis1,
                 finalAxis2: rawAxis2,
-                config: config,
+                continuousField: continuousField,
                 classification: classification,
                 classificationReasonOverride: passThroughReason,
                 returnedModified: false
@@ -231,11 +242,11 @@ final class ScrollTransformer {
             afterInversionAxis2 *= -1
         }
 
-        let afterMultiplierAxis1 = applyAmplitudeControls(to: afterInversionAxis1, config: config)
-        let afterMultiplierAxis2 = applyAmplitudeControls(to: afterInversionAxis2, config: config)
+        let afterMultiplierAxis1 = applyAmplitudeControls(to: afterInversionAxis1)
+        let afterMultiplierAxis2 = applyAmplitudeControls(to: afterInversionAxis2)
 
-        let smoothingInputAxis1 = applyDeadzone(to: afterMultiplierAxis1, deadzone: config.scrollDeadzone)
-        let smoothingInputAxis2 = applyDeadzone(to: afterMultiplierAxis2, deadzone: config.scrollDeadzone)
+        let smoothingInputAxis1 = applyDeadzone(to: afterMultiplierAxis1)
+        let smoothingInputAxis2 = applyDeadzone(to: afterMultiplierAxis2)
         var afterSmoothingAxis1 = smoothingInputAxis1
         var afterSmoothingAxis2 = smoothingInputAxis2
         if config.smoothScroll {
@@ -250,8 +261,7 @@ final class ScrollTransformer {
             }
             (afterSmoothingAxis1, afterSmoothingAxis2) = applySmoothing(
                 axis1: smoothingInputAxis1,
-                axis2: smoothingInputAxis2,
-                config: config
+                axis2: smoothingInputAxis2
             )
         } else {
             previousAxis1 = smoothingInputAxis1
@@ -261,24 +271,23 @@ final class ScrollTransformer {
             lastTransformedScrollTimestamp = nil
         }
 
-        let afterClampAxis1 = clampStep(afterSmoothingAxis1, maxStep: config.maxScrollStep)
-        let afterClampAxis2 = clampStep(afterSmoothingAxis2, maxStep: config.maxScrollStep)
-        let isContinuous = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
-        let roundedAxis1 = integerDelta(afterClampAxis1, continuous: isContinuous)
-        let roundedAxis2 = integerDelta(afterClampAxis2, continuous: isContinuous)
-        // CoreGraphics-generated line and pixel events use ten points per fixed delta unit.
-        let pointAxis1 = roundedInt64(afterClampAxis1 * 10)
-        let pointAxis2 = roundedInt64(afterClampAxis2 * 10)
-
+        let afterClampAxis1 = clampStep(afterSmoothingAxis1)
+        let afterClampAxis2 = clampStep(afterSmoothingAxis2)
+        var roundedAxis1: Int64 = 0
+        var roundedAxis2: Int64 = 0
+        // CoreGraphics uses ten points per fixed delta unit.
+        // Retained smoothing can produce output even when the current input is zero.
         if inputAxis1 != 0 || afterClampAxis1 != 0 {
+            roundedAxis1 = integerDelta(afterClampAxis1, continuous: isContinuous)
             event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: roundedAxis1)
             event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: afterClampAxis1)
-            event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: pointAxis1)
+            event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: roundedInt64(afterClampAxis1 * 10))
         }
         if inputAxis2 != 0 || afterClampAxis2 != 0 {
+            roundedAxis2 = integerDelta(afterClampAxis2, continuous: isContinuous)
             event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: roundedAxis2)
             event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: afterClampAxis2)
-            event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: pointAxis2)
+            event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: roundedInt64(afterClampAxis2 * 10))
         }
 
         guard captureDebug else {
@@ -299,18 +308,26 @@ final class ScrollTransformer {
             afterClampAxis2: afterClampAxis2,
             finalAxis1: roundedAxis1,
             finalAxis2: roundedAxis2,
-            config: config,
-            classification: classification ?? mxMasterRegistry.classify(scrollEvent: event),
+            continuousField: continuousField,
+            classification: mxMasterRegistry.classify(event, isContinuous: isContinuous),
             classificationReasonOverride: nil,
             returnedModified: true
         )
     }
 
-    private func applyAmplitudeControls(to value: Double, config: AppConfig) -> Double {
-        var adjusted = value * finiteOrDefault(config.scrollMultiplier, defaultValue: 1)
-        adjusted *= finiteOrDefault(config.ratchetStepMultiplier, defaultValue: 1)
+    func displayPacedVerticalInput(_ event: CGEvent) -> Double? {
+        let vertical = canonicalDelta(
+            integer: event.getIntegerValueField(.scrollWheelEventDeltaAxis1),
+            fixed: event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
+        )
+        guard vertical != 0 else { return nil }
+        let directed = config.invertVerticalScroll ? -vertical : vertical
+        return applyDeadzone(to: applyAmplitudeControls(to: directed))
+    }
 
-        let acceleration = finiteOrDefault(config.scrollAcceleration, defaultValue: 1)
+    private func applyAmplitudeControls(to value: Double) -> Double {
+        guard !neutralAmplitude, value != 0 else { return value }
+        let adjusted = value * multiplier * ratchet
         guard acceleration > 0, acceleration != 1, adjusted != 0 else {
             return adjusted
         }
@@ -351,33 +368,31 @@ final class ScrollTransformer {
         return Int64(value.rounded())
     }
 
-    private func applySmoothing(axis1: Double, axis2: Double, config: AppConfig) -> (Double, Double) {
+    private func applySmoothing(axis1: Double, axis2: Double) -> (Double, Double) {
         switch config.smoothScrollMode {
-        case .ema:
-            let factor = clamp(finiteOrDefault(config.smoothScrollFactor, defaultValue: 0.35), min: 0, max: 0.95)
-            previousAxis1 = factor * previousAxis1 + (1 - factor) * axis1
-            previousAxis2 = factor * previousAxis2 + (1 - factor) * axis2
-            boundSmoothingState(config: config)
+        case .displayPaced, .ema:
+            previousAxis1 = factor * previousAxis1 + incomingWeight * axis1
+            previousAxis2 = factor * previousAxis2 + incomingWeight * axis2
+            boundSmoothingState()
             return (previousAxis1, previousAxis2)
         case .dampenSpikes:
-            let axis1 = dampenSpike(axis1, maxStep: config.maxScrollStep, damping: config.freeSpinDamping)
-            let axis2 = dampenSpike(axis2, maxStep: config.maxScrollStep, damping: config.freeSpinDamping)
+            let axis1 = dampenSpike(axis1)
+            let axis2 = dampenSpike(axis2)
             previousAxis1 = axis1
             previousAxis2 = axis2
-            boundSmoothingState(config: config)
+            boundSmoothingState()
             return (axis1, axis2)
         case .inertia:
-            let releaseFactor = clamp(1 - finiteOrDefault(config.smoothScrollFactor, defaultValue: 0.35), min: 0.1, max: 1)
             inertiaCarryAxis1 += axis1
             inertiaCarryAxis2 += axis2
-            boundSmoothingState(config: config)
+            boundSmoothingState()
             let outputAxis1 = inertiaCarryAxis1 * releaseFactor
             let outputAxis2 = inertiaCarryAxis2 * releaseFactor
             inertiaCarryAxis1 -= outputAxis1
             inertiaCarryAxis2 -= outputAxis2
             previousAxis1 = outputAxis1
             previousAxis2 = outputAxis2
-            boundSmoothingState(config: config)
+            boundSmoothingState()
             return (outputAxis1, outputAxis2)
         }
     }
@@ -416,36 +431,34 @@ final class ScrollTransformer {
         previous * current < 0
     }
 
-    private func boundSmoothingState(config: AppConfig) {
-        let maxStep = max(1, finiteOrDefault(config.maxScrollStep, defaultValue: 8))
-        let limit = max(64, maxStep * 4)
+    private func boundSmoothingState() {
+        let limit = stateLimit
         previousAxis1 = clamp(previousAxis1, min: -limit, max: limit)
         previousAxis2 = clamp(previousAxis2, min: -limit, max: limit)
         inertiaCarryAxis1 = clamp(inertiaCarryAxis1, min: -limit, max: limit)
         inertiaCarryAxis2 = clamp(inertiaCarryAxis2, min: -limit, max: limit)
     }
 
-    private func applyDeadzone(to value: Double, deadzone: Double) -> Double {
-        let deadzone = max(0, finiteOrDefault(deadzone, defaultValue: 0))
+    private func applyDeadzone(to value: Double) -> Double {
         guard deadzone > 0 else {
             return value
         }
         return abs(value) <= deadzone ? 0 : value
     }
 
-    private func dampenSpike(_ value: Double, maxStep: Double, damping: Double) -> Double {
-        let maxStep = max(0, finiteOrDefault(maxStep, defaultValue: 8))
-        guard maxStep > 0, abs(value) > maxStep else {
+    private func dampenSpike(_ value: Double) -> Double {
+        let excess = abs(value) - knee
+        guard maxStep > 0, excess > 0 else {
             return value
         }
 
-        let damping = clamp(finiteOrDefault(damping, defaultValue: 0.75), min: 0, max: 1)
-        let dampedMagnitude = maxStep * damping
+        // Above the knee, smoothly approach the cap as the input grows.
+        let headroom = maxStep - knee
+        let dampedMagnitude = maxStep - headroom * (headroom / (headroom + excess))
         return value < 0 ? -dampedMagnitude : dampedMagnitude
     }
 
-    private func clampStep(_ value: Double, maxStep: Double) -> Double {
-        let maxStep = max(0, finiteOrDefault(maxStep, defaultValue: 8))
+    private func clampStep(_ value: Double) -> Double {
         guard maxStep > 0 else {
             return value
         }
@@ -454,10 +467,6 @@ final class ScrollTransformer {
 
     private func clamp(_ value: Double, min minimum: Double, max maximum: Double) -> Double {
         Swift.min(Swift.max(value, minimum), maximum)
-    }
-
-    private func finiteOrDefault(_ value: Double, defaultValue: Double) -> Double {
-        value.isFinite ? value : defaultValue
     }
 
     private func makeResult(
@@ -474,7 +483,7 @@ final class ScrollTransformer {
         afterClampAxis2: Double,
         finalAxis1: Int64,
         finalAxis2: Int64,
-        config: AppConfig,
+        continuousField: Int64,
         classification: MXMasterClassification,
         classificationReasonOverride: String?,
         returnedModified: Bool
@@ -497,7 +506,7 @@ final class ScrollTransformer {
             sourceUserData: event.getIntegerValueField(.eventSourceUserData),
             sourceUserID: event.getIntegerValueField(.eventSourceUserID),
             sourceGroupID: event.getIntegerValueField(.eventSourceGroupID),
-            scrollIsContinuous: event.getIntegerValueField(.scrollWheelEventIsContinuous),
+            scrollIsContinuous: continuousField,
             scrollPhase: event.getIntegerValueField(.scrollWheelEventScrollPhase),
             momentumPhase: event.getIntegerValueField(.scrollWheelEventMomentumPhase),
             scrollCount: event.getIntegerValueField(.scrollWheelEventScrollCount),

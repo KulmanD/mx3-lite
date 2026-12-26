@@ -10,13 +10,19 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(config.buttons.gesture, 5)
         XCTAssertEqual(config.buttons.back, 3)
         XCTAssertEqual(config.buttons.forward, 4)
-        XCTAssertEqual(config.actionBackend, .systemEvents)
-        XCTAssertTrue(config.invertDesktopGestureDirection)
+        XCTAssertEqual(config.actionBackend, .cgEvent)
+        XCTAssertEqual(config.gestures, GestureConfig(
+            left: .desktopRight,
+            right: .desktopLeft,
+            up: .missionControl,
+            down: .appWindows,
+            click: .disabled
+        ))
         XCTAssertEqual(config.scrollTransformMode, .mxMasterOnly)
         XCTAssertTrue(config.smoothScroll)
-        XCTAssertEqual(config.smoothScrollMode, .ema)
+        XCTAssertEqual(config.smoothScrollMode, .displayPaced)
         XCTAssertEqual(config.smoothScrollFactor, 0.35)
-        XCTAssertEqual(config.maxScrollStep, 8)
+        XCTAssertEqual(config.maxScrollStep, 5)
     }
 
     func testMissingTopLevelValuesUseDefaultsAndReportDefaultSources() throws {
@@ -59,9 +65,9 @@ final class ConfigTests: XCTestCase {
         let warnings = ConfigValidator.warnings(data: data, config: config)
 
         XCTAssertEqual(config.threshold, AppConfig.default.threshold)
-        XCTAssertEqual(config.actionBackend, .systemEvents)
+        XCTAssertEqual(config.actionBackend, .cgEvent)
         XCTAssertEqual(config.scrollTransformMode, .mxMasterOnly)
-        XCTAssertEqual(config.smoothScrollMode, .ema)
+        XCTAssertEqual(config.smoothScrollMode, .displayPaced)
         XCTAssertEqual(config.smoothScrollFactor, 0.95)
         XCTAssertEqual(config.scrollMultiplier, 0.1)
         XCTAssertEqual(config.maxScrollStep, 1)
@@ -69,6 +75,32 @@ final class ConfigTests: XCTestCase {
         XCTAssertTrue(warnings.contains { $0.contains("actionBackend has unknown value") })
         XCTAssertTrue(warnings.contains { $0.contains("scrollTransformMode has unknown value") })
         XCTAssertTrue(warnings.contains { $0.contains("smoothScrollFactor outside") })
+    }
+
+    func testOlderGestureSettingsKeepTheirBehavior() throws {
+        let data = Data(#"{"invertDesktopGestureDirection":false,"downAction":"disabled"}"#.utf8)
+        let config = try JSONDecoder().decode(AppConfig.self, from: data)
+
+        XCTAssertEqual(config.gestures.left, .desktopLeft)
+        XCTAssertEqual(config.gestures.right, .desktopRight)
+        XCTAssertEqual(config.gestures.up, .missionControl)
+        XCTAssertEqual(config.gestures.down, .disabled)
+        XCTAssertTrue(ConfigSources(data: data).gestures.contains("older"))
+    }
+
+    func testSelectedGesturesOverrideOlderSettingsAndReportUnknownValues() throws {
+        let data = Data(#"""
+        {"downAction":"disabled","gestures":{"left":"showDesktop","up":"unknown","down":"missionControl"}}
+        """#.utf8)
+        let config = try JSONDecoder().decode(AppConfig.self, from: data)
+        let warnings = ConfigValidator.warnings(data: data, config: config)
+
+        XCTAssertEqual(config.gestures.left, .showDesktop)
+        XCTAssertEqual(config.gestures.right, .desktopLeft)
+        XCTAssertEqual(config.gestures.up, .missionControl)
+        XCTAssertEqual(config.gestures.down, .missionControl)
+        XCTAssertEqual(warnings.count, 1)
+        XCTAssertTrue(warnings.contains { $0.contains("gestures.up has unknown value") })
     }
 
     func testConfigStoreCreatesDefaultsAndReportsTheirSource() throws {

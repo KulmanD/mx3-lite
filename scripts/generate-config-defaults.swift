@@ -6,12 +6,19 @@ private struct ButtonValues: Decodable {
     let gesture: Int
 }
 
+private struct GestureValues: Decodable {
+    let left: String
+    let right: String
+    let up: String
+    let down: String
+    let click: String
+}
+
 private struct DefaultValues: Decodable {
     let buttons: ButtonValues
     let threshold: Double
-    let downAction: String
+    let gestures: GestureValues
     let invertY: Bool
-    let invertDesktopGestureDirection: Bool
     let actionBackend: String
     let scrollTransformMode: String
     let invertVerticalScroll: Bool
@@ -50,9 +57,12 @@ private func source(app: Bool) -> String {
         static let gestureButton = \(values.buttons.gesture)
         static let backButton = \(values.buttons.back)
         static let forwardButton = \(values.buttons.forward)
-        static let downAction = \(prefix)DownAction.\(values.downAction)
+        static let gestureLeft = \(prefix)GestureAction.\(values.gestures.left)
+        static let gestureRight = \(prefix)GestureAction.\(values.gestures.right)
+        static let gestureUp = \(prefix)GestureAction.\(values.gestures.up)
+        static let gestureDown = \(prefix)GestureAction.\(values.gestures.down)
+        static let gestureClick = \(prefix)GestureAction.\(values.gestures.click)
         static let invertY = \(bool(values.invertY))
-        static let invertDesktopGestureDirection = \(bool(values.invertDesktopGestureDirection))
         static let actionBackend = \(prefix)ActionBackend.\(values.actionBackend)
         static let invertVerticalScroll = \(bool(values.invertVerticalScroll))
         static let invertHorizontalScroll = \(bool(values.invertHorizontalScroll))

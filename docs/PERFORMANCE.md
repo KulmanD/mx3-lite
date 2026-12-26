@@ -98,7 +98,7 @@ The one-shot device check did not detect a connected Logitech MX Master during t
 - End-to-end physical gesture action latency
 - A/B reliability and latency of `systemEvents` versus `cgEvent`
 
-The user previously confirmed the current `systemEvents` path works. It remains the default because this session did not produce evidence that `cgEvent` is equally reliable for macOS Spaces and Mission Control.
+The user previously confirmed the current `systemEvents` path works. This session kept it as the default because it did not test `cgEvent`. `cgEvent` later became the default after the maintainer found it faster in daily use on one Mac. That comparison has not been measured.
 
 ## Conclusion
 

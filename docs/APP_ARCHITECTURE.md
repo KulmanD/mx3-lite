@@ -2,7 +2,7 @@
 
 ## Goals
 
-The macOS app provides native controls for the existing mx3-lite worker. It does not replace the worker's event-driven implementation and does not add SwiftUI, AppKit, polling, telemetry, network access, an updater, a launch agent, or a login item to the worker process.
+The macOS app provides native controls for the existing mx3-lite worker. It does not replace the worker's event-driven implementation and does not add SwiftUI, polling, telemetry, network access, an updater, a launch agent, or a login item to the worker process. The worker uses AppKit only to read which app is in front when a side button is pressed.
 
 ## Process layout
 

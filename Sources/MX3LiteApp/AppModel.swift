@@ -28,6 +28,7 @@ struct AppAlertMessage: Identifiable {
     let id = UUID()
     let title: String
     let message: String
+    var offersAccessibilitySettings = false
 }
 
 @MainActor
@@ -86,7 +87,7 @@ final class AppModel: ObservableObject {
         Task {
             let result = await helper.run([command])
             if result.exitCode != 0 {
-                alert = AppAlertMessage(title: "Worker command failed", message: result.combinedOutput)
+                alert = workerAlert("Worker command failed", result)
             }
             applyStatus(await helper.run(["status"]))
             if command == "on", workerState.isRunning {
@@ -128,7 +129,7 @@ final class AppModel: ObservableObject {
 
             let startResult = await helper.run(["on"])
             if startResult.exitCode != 0 {
-                alert = AppAlertMessage(title: "Worker could not restart", message: startResult.combinedOutput)
+                alert = workerAlert("Worker could not restart", startResult)
             }
             applyStatus(await helper.run(["status"]))
             restartRequired = !workerState.isRunning
@@ -157,6 +158,14 @@ final class AppModel: ObservableObject {
 
     func openInputMonitoringSettings() {
         openPrivacyPane("Privacy_ListenEvent")
+    }
+
+    private func workerAlert(_ title: String, _ result: HelperCommandResult) -> AppAlertMessage {
+        AppAlertMessage(
+            title: result.needsPermission ? "mx3-lite needs permission" : title,
+            message: result.combinedOutput,
+            offersAccessibilitySettings: result.needsPermission
+        )
     }
 
     private func applyStatus(_ result: HelperCommandResult) {

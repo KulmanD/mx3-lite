@@ -57,10 +57,9 @@ struct LoadedConfig {
 
 struct ConfigSources {
     let threshold: String
-    let downAction: String
+    let gestures: String
     let invertY: String
     let actionBackend: String
-    let invertDesktopGestureDirection: String
     let invertVerticalScroll: String
     let invertHorizontalScroll: String
     let scrollMultiplier: String
@@ -81,10 +80,9 @@ struct ConfigSources {
     static func all(_ source: String) -> ConfigSources {
         ConfigSources(
             threshold: source,
-            downAction: source,
+            gestures: source,
             invertY: source,
             actionBackend: source,
-            invertDesktopGestureDirection: source,
             invertVerticalScroll: source,
             invertHorizontalScroll: source,
             scrollMultiplier: source,
@@ -109,10 +107,14 @@ struct ConfigSources {
         let buttons = json["buttons"] as? [String: Any]
 
         threshold = ConfigSources.topLevelSource("threshold", in: json)
-        downAction = ConfigSources.topLevelSource("downAction", in: json)
+        if !json.keys.contains("gestures"),
+           json.keys.contains("downAction") || json.keys.contains("invertDesktopGestureDirection") {
+            gestures = "config.json (older downAction and invertDesktopGestureDirection)"
+        } else {
+            gestures = ConfigSources.topLevelSource("gestures", in: json)
+        }
         invertY = ConfigSources.topLevelSource("invertY", in: json)
         actionBackend = ConfigSources.topLevelSource("actionBackend", in: json)
-        invertDesktopGestureDirection = ConfigSources.topLevelSource("invertDesktopGestureDirection", in: json)
         invertVerticalScroll = ConfigSources.topLevelSource("invertVerticalScroll", in: json)
         invertHorizontalScroll = ConfigSources.topLevelSource("invertHorizontalScroll", in: json)
         scrollMultiplier = ConfigSources.topLevelSource("scrollMultiplier", in: json)
@@ -133,10 +135,9 @@ struct ConfigSources {
 
     private init(
         threshold: String,
-        downAction: String,
+        gestures: String,
         invertY: String,
         actionBackend: String,
-        invertDesktopGestureDirection: String,
         invertVerticalScroll: String,
         invertHorizontalScroll: String,
         scrollMultiplier: String,
@@ -155,10 +156,9 @@ struct ConfigSources {
         forwardButton: String
     ) {
         self.threshold = threshold
-        self.downAction = downAction
+        self.gestures = gestures
         self.invertY = invertY
         self.actionBackend = actionBackend
-        self.invertDesktopGestureDirection = invertDesktopGestureDirection
         self.invertVerticalScroll = invertVerticalScroll
         self.invertHorizontalScroll = invertHorizontalScroll
         self.scrollMultiplier = scrollMultiplier
@@ -203,9 +203,12 @@ enum ConfigPrinter {
         print("values:")
         print("  threshold: \(format(config.threshold)) source=\(sources.threshold)")
         print("  actionBackend: \(config.actionBackend.rawValue) source=\(sources.actionBackend)")
-        print("  downAction: \(config.downAction.rawValue) source=\(sources.downAction)")
+        print("  gestures.left: \(config.gestures.left.rawValue) source=\(sources.gestures)")
+        print("  gestures.right: \(config.gestures.right.rawValue) source=\(sources.gestures)")
+        print("  gestures.up: \(config.gestures.up.rawValue) source=\(sources.gestures)")
+        print("  gestures.down: \(config.gestures.down.rawValue) source=\(sources.gestures)")
+        print("  gestures.click: \(config.gestures.click.rawValue) source=\(sources.gestures)")
         print("  invertY: \(config.invertY) source=\(sources.invertY)")
-        print("  invertDesktopGestureDirection: \(config.invertDesktopGestureDirection) source=\(sources.invertDesktopGestureDirection)")
         print("  buttons.gesture: \(formatOptional(config.buttons.gesture)) source=\(sources.gestureButton)")
         print("  buttons.back: \(formatOptional(config.buttons.back)) source=\(sources.backButton)")
         print("  buttons.forward: \(formatOptional(config.buttons.forward)) source=\(sources.forwardButton)")
@@ -262,17 +265,32 @@ enum ConfigValidator {
         appendEnumWarning(
             key: "smoothScrollMode",
             value: json["smoothScrollMode"],
-            allowedValues: [SmoothScrollMode.ema.rawValue, SmoothScrollMode.dampenSpikes.rawValue, SmoothScrollMode.inertia.rawValue],
+            allowedValues: SmoothScrollMode.allCases.map(\.rawValue),
             fallback: config.smoothScrollMode.rawValue,
             warnings: &warnings
         )
-        appendEnumWarning(
-            key: "downAction",
-            value: json["downAction"],
-            allowedValues: [DownAction.ctrlDown.rawValue, DownAction.disabled.rawValue],
-            fallback: config.downAction.rawValue,
-            warnings: &warnings
-        )
+        if let value = json["gestures"] {
+            if let gestures = value as? [String: Any] {
+                let resolved: [(String, GestureAction)] = [
+                    ("left", config.gestures.left),
+                    ("right", config.gestures.right),
+                    ("up", config.gestures.up),
+                    ("down", config.gestures.down),
+                    ("click", config.gestures.click)
+                ]
+                for (key, action) in resolved {
+                    appendEnumWarning(
+                        key: "gestures.\(key)",
+                        value: gestures[key],
+                        allowedValues: GestureAction.allCases.map(\.rawValue),
+                        fallback: action.rawValue,
+                        warnings: &warnings
+                    )
+                }
+            } else {
+                warnings.append("gestures has invalid type; using defaults")
+            }
+        }
 
         appendPositiveWarning(key: "threshold", value: json["threshold"], fallback: config.threshold, warnings: &warnings)
         appendRangeWarning(key: "smoothScrollFactor", value: json["smoothScrollFactor"], range: 0...0.95, resolved: config.smoothScrollFactor, warnings: &warnings)
@@ -371,9 +389,8 @@ enum ConfigValidator {
 struct AppConfig: Codable {
     var threshold: Double
     var buttons: ButtonConfig
-    var downAction: DownAction
+    var gestures: GestureConfig
     var invertY: Bool
-    var invertDesktopGestureDirection: Bool
     var actionBackend: ActionBackend
     var invertVerticalScroll: Bool
     var invertHorizontalScroll: Bool
@@ -396,15 +413,14 @@ struct AppConfig: Codable {
             back: ConfigDefaults.backButton,
             forward: ConfigDefaults.forwardButton
         ),
-        downAction: .ctrlDown,
+        gestures: .default,
         invertY: ConfigDefaults.invertY,
-        invertDesktopGestureDirection: ConfigDefaults.invertDesktopGestureDirection,
-        actionBackend: .systemEvents,
+        actionBackend: ConfigDefaults.actionBackend,
         invertVerticalScroll: ConfigDefaults.invertVerticalScroll,
         invertHorizontalScroll: ConfigDefaults.invertHorizontalScroll,
         scrollMultiplier: ConfigDefaults.scrollMultiplier,
         smoothScroll: ConfigDefaults.smoothScroll,
-        smoothScrollMode: .ema,
+        smoothScrollMode: ConfigDefaults.smoothScrollMode,
         smoothScrollFactor: ConfigDefaults.smoothScrollFactor,
         scrollDeadzone: ConfigDefaults.scrollDeadzone,
         maxScrollStep: ConfigDefaults.maxScrollStep,
@@ -417,14 +433,14 @@ struct AppConfig: Codable {
 
     var needsMXMasterRegistry: Bool {
         scrollTransformMode == .mxMasterOnly
+            || buttons.gesture != nil || buttons.back != nil || buttons.forward != nil
     }
 
     enum CodingKeys: String, CodingKey {
         case threshold
         case buttons
-        case downAction
+        case gestures
         case invertY
-        case invertDesktopGestureDirection
         case actionBackend
         case invertVerticalScroll
         case invertHorizontalScroll
@@ -441,12 +457,16 @@ struct AppConfig: Codable {
         case scrollTransformMode
     }
 
+    private enum LegacyKeys: String, CodingKey {
+        case downAction
+        case invertDesktopGestureDirection
+    }
+
     init(
         threshold: Double,
         buttons: ButtonConfig,
-        downAction: DownAction,
+        gestures: GestureConfig,
         invertY: Bool,
-        invertDesktopGestureDirection: Bool,
         actionBackend: ActionBackend,
         invertVerticalScroll: Bool,
         invertHorizontalScroll: Bool,
@@ -464,9 +484,8 @@ struct AppConfig: Codable {
     ) {
         self.threshold = threshold
         self.buttons = buttons
-        self.downAction = downAction
+        self.gestures = gestures
         self.invertY = invertY
-        self.invertDesktopGestureDirection = invertDesktopGestureDirection
         self.actionBackend = actionBackend
         self.invertVerticalScroll = invertVerticalScroll
         self.invertHorizontalScroll = invertHorizontalScroll
@@ -487,9 +506,16 @@ struct AppConfig: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         threshold = AppConfig.positiveOrDefault(AppConfig.decodeDouble(container, .threshold, defaultValue: AppConfig.default.threshold), defaultValue: AppConfig.default.threshold)
         buttons = (try? container.decodeIfPresent(ButtonConfig.self, forKey: .buttons)) ?? AppConfig.default.buttons
-        downAction = AppConfig.decodeRawValue(container, .downAction, defaultValue: AppConfig.default.downAction)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        gestures = GestureConfig(
+            from: container,
+            key: .gestures,
+            fallback: .legacy(
+                invertDesktopDirection: try? legacy.decode(Bool.self, forKey: .invertDesktopGestureDirection),
+                downAction: try? legacy.decode(String.self, forKey: .downAction)
+            )
+        )
         invertY = AppConfig.decodeBool(container, .invertY, defaultValue: AppConfig.default.invertY)
-        invertDesktopGestureDirection = AppConfig.decodeBool(container, .invertDesktopGestureDirection, defaultValue: AppConfig.default.invertDesktopGestureDirection)
         actionBackend = AppConfig.decodeRawValue(container, .actionBackend, defaultValue: AppConfig.default.actionBackend)
         invertVerticalScroll = AppConfig.decodeBool(container, .invertVerticalScroll, defaultValue: AppConfig.default.invertVerticalScroll)
         invertHorizontalScroll = AppConfig.decodeBool(container, .invertHorizontalScroll, defaultValue: AppConfig.default.invertHorizontalScroll)
@@ -592,11 +618,6 @@ struct ButtonConfig: Codable {
     }
 }
 
-enum DownAction: String, Codable {
-    case ctrlDown
-    case disabled
-}
-
 enum ActionBackend: String, Codable {
     case cgEvent
     case systemEvents
@@ -608,7 +629,8 @@ enum ScrollTransformMode: String, Codable {
     case disabled
 }
 
-enum SmoothScrollMode: String, Codable {
+enum SmoothScrollMode: String, Codable, CaseIterable {
+    case displayPaced
     case ema
     case dampenSpikes
     case inertia

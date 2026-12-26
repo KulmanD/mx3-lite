@@ -301,7 +301,7 @@ struct DoctorRunner {
                 name: "Accessibility",
                 severity: .blocker,
                 summary: "not granted",
-                details: ["allow Terminal and/or mx3-lite in System Settings > Privacy & Security > Accessibility"]
+                details: ["allow Terminal and/or mx3-lite in System Settings > Privacy & Security > Accessibility", "if it is already on, remove it and add it again: the permission belongs to an older build"]
             )
         }
         return DoctorCheck(name: "Accessibility", severity: .ok, summary: "granted")
@@ -316,7 +316,7 @@ struct DoctorRunner {
                 name: "Input Monitoring",
                 severity: .warning,
                 summary: "not granted",
-                details: [relevance, "allow Terminal and/or mx3-lite in System Settings > Privacy & Security > Input Monitoring"]
+                details: [relevance, "allow Terminal and/or mx3-lite in System Settings > Privacy & Security > Input Monitoring", "if it is already on, remove it and add it again: the permission belongs to an older build"]
             )
         }
         return DoctorCheck(name: "Input Monitoring", severity: .ok, summary: "granted")

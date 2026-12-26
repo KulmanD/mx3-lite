@@ -39,6 +39,61 @@ enum MouseEventTapMode {
     }
 }
 
+// Changes only on device transitions and gesture edges, on the main run loop.
+struct ScrollTapState {
+    var connected: Bool
+    var holding = false
+    var enabled: Bool { connected || holding }
+}
+
+final class MappingTaps {
+    private let mapper: GestureMapper
+    private let primary: MouseEventTap?
+    private let movement: MouseEventTap?
+    private let scroll: MouseEventTap?
+    private var state: ScrollTapState {
+        didSet {
+            if state.enabled != oldValue.enabled { scroll?.setEnabled(state.enabled) }
+        }
+    }
+
+    init(mapper: GestureMapper, registry: MXMasterDeviceRegistry, liveDebug: Bool) throws {
+        let types = liveDebug ? mapper.eventTypes : mapper.primaryEventTypes
+        let gated = mapper.usesConnectionGatedScroll
+        guard !types.isEmpty || gated else {
+            throw CLIError("no mouse or scroll events are enabled by config")
+        }
+        self.mapper = mapper
+        state = ScrollTapState(connected: registry.hasConnectedDevice)
+        primary = types.isEmpty ? nil : try MouseEventTap(mode: .map(mapper), eventTypes: types)
+        movement = liveDebug || mapper.movementEventTypes.isEmpty ? nil :
+            try MouseEventTap(mode: .map(mapper), eventTypes: mapper.movementEventTypes)
+        scroll = gated ? try MouseEventTap(mode: .map(mapper), eventTypes: [.scrollWheel]) : nil
+
+        registry.onConnectionChanged = { [weak self, weak mapper] connected in
+            if !connected { mapper?.cancelDisplayPacedScroll() }
+            self?.state.connected = connected
+        }
+        mapper.onGestureActivityChanged = { [weak self] active in
+            self?.movement?.setEnabled(active)
+            self?.state.holding = active
+        }
+    }
+
+    func start() {
+        movement?.start(enabled: false)
+        scroll?.start(enabled: state.enabled)
+        primary?.start()
+    }
+
+    func stop() {
+        mapper.cancelDisplayPacedScroll()
+        primary?.stop()
+        movement?.stop()
+        scroll?.stop()
+    }
+}
+
 final class MouseEventTap {
     private let mode: MouseEventTapMode
     private let configuredEventTypes: [CGEventType]

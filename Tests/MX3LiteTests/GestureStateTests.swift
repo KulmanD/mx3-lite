@@ -13,8 +13,107 @@ final class GestureStateTests: XCTestCase {
             mxMasterRegistry: MXMasterDeviceRegistry(logger: DebugLogger(enabled: false), debug: false)
         )
 
-        XCTAssertEqual(mapper.primaryEventTypes, [.otherMouseDown, .otherMouseUp, .scrollWheel])
+        XCTAssertEqual(mapper.primaryEventTypes, [.otherMouseDown, .otherMouseUp])
+        XCTAssertTrue(mapper.usesConnectionGatedScroll)
+        XCTAssertTrue(mapper.eventTypes.contains(.scrollWheel))
         XCTAssertEqual(mapper.movementEventTypes, [.mouseMoved, .otherMouseDragged])
+    }
+
+    func testConnectionEdgesAndHoldControlScrollTap() {
+        let registry = MXMasterDeviceRegistry(logger: DebugLogger(enabled: false), debug: false)
+        let device = MXMasterDeviceInfo(product: "MX Master", vendorID: 0x046D, productID: nil)
+        var state = ScrollTapState(connected: registry.hasConnectedDevice)
+        var edges: [Bool] = []
+        registry.onConnectionChanged = { connected in
+            state.connected = connected
+            edges.append(connected)
+        }
+        XCTAssertFalse(state.enabled)
+        registry.setDevicesForTesting([device, device])
+        XCTAssertTrue(state.enabled)
+        registry.setDevicesForTesting([device])
+        state.holding = true
+        registry.setDevicesForTesting([])
+        XCTAssertTrue(state.enabled)
+        state.holding = false
+        XCTAssertFalse(state.enabled)
+        state.holding = true
+        XCTAssertTrue(state.enabled)
+        registry.setDevicesForTesting([device])
+        state.holding = false
+        XCTAssertTrue(state.enabled)
+        XCTAssertEqual(edges, [true, false, true])
+        var config = AppConfig.default
+        config.scrollTransformMode = .global
+        XCTAssertTrue(makeMapper(config: config).primaryEventTypes.contains(.scrollWheel))
+        config.scrollTransformMode = .disabled
+        XCTAssertFalse(makeMapper(config: config).eventTypes.contains(.scrollWheel))
+    }
+
+    func testConsumedHoldSuppressesMovementPassesScrollAndStillExpires() throws {
+        var config = transformedScrollConfig()
+        config.gestures.down = .disabled
+        let mapper = makeMapper(config: config)
+        let down = try buttonEvent(type: .otherMouseDown, timestamp: 1)
+        let move = try movementEvent(location: CGPoint(x: 0, y: 300), timestamp: 2)
+        XCTAssertTrue(mapper.handle(type: .otherMouseDown, event: down))
+        XCTAssertTrue(mapper.handle(type: .mouseMoved, event: move))
+        XCTAssertTrue(mapper.gestureStateForTesting.isConsumed)
+        let extra = try movementEvent(location: CGPoint(x: 500, y: 0), timestamp: 3)
+        XCTAssertTrue(mapper.handle(type: .mouseMoved, event: extra))
+        XCTAssertEqual(mapper.gestureStateForTesting.accumulatedDx, 0)
+        let scroll = try scrollEvent(axis1: 4, timestamp: 4)
+        XCTAssertFalse(mapper.handle(type: .scrollWheel, event: scroll))
+        XCTAssertEqual(scroll.getIntegerValueField(.scrollWheelEventDeltaAxis1), 4)
+        XCTAssertEqual(mapper.gestureStateForTesting.accumulatedScrollY, 0)
+        let up = try buttonEvent(type: .otherMouseUp, timestamp: 5)
+        XCTAssertTrue(mapper.handle(type: .otherMouseUp, event: up))
+        assertInactiveAndCleared(mapper.gestureStateForTesting)
+        XCTAssertTrue(mapper.handle(type: .otherMouseDown, event: down))
+        XCTAssertTrue(mapper.handle(type: .mouseMoved, event: move))
+        scroll.timestamp = 1 + GestureState.staleHoldTimeout
+        XCTAssertFalse(mapper.handle(type: .scrollWheel, event: scroll))
+        XCTAssertEqual(scroll.getIntegerValueField(.scrollWheelEventDeltaAxis1), -4)
+        assertInactiveAndCleared(mapper.gestureStateForTesting)
+    }
+
+    func testLeftDragKeepsReachingMacOSBeforeAndAfterTheGestureFires() throws {
+        var config = AppConfig.default
+        config.gestures.right = .disabled
+        let mapper = makeMapper(config: config)
+        func drag(_ type: CGEventType, _ x: Double, _ time: CGEventTimestamp) throws -> Bool {
+            let event = try mouseEvent(type: type, location: CGPoint(x: x, y: 0), timestamp: time)
+            return mapper.handle(type: type, event: event)
+        }
+        XCTAssertTrue(mapper.handle(type: .otherMouseDown, event: try buttonEvent(type: .otherMouseDown, timestamp: 1)))
+        XCTAssertFalse(try drag(.leftMouseDragged, 20, 2))
+        XCTAssertFalse(mapper.gestureStateForTesting.isConsumed)
+        XCTAssertFalse(try drag(.leftMouseDragged, 300, 3))
+        XCTAssertTrue(mapper.gestureStateForTesting.isConsumed)
+        XCTAssertFalse(try drag(.leftMouseDragged, 320, 4))
+        XCTAssertTrue(try drag(.otherMouseDragged, 340, 5))
+    }
+
+    func testDebugWorkerRetainsConsumedGestureDiagnostics() throws {
+        var config = AppConfig.default
+        config.gestures.down = .disabled
+        let logger = DebugLogger(enabled: true)
+        let mapper = GestureMapper(config: config, logger: logger, liveEventDebug: false,
+                                   mxMasterRegistry: connectedRegistry(logger: logger, debug: true))
+        XCTAssertTrue(mapper.primaryEventTypes.contains(.scrollWheel))
+        XCTAssertFalse(mapper.usesConnectionGatedScroll)
+        let down = try buttonEvent(type: .otherMouseDown, timestamp: 1)
+        let move = try movementEvent(location: CGPoint(x: 0, y: 300), timestamp: 2)
+        let extra = try movementEvent(location: CGPoint(x: 5, y: 330), timestamp: 3)
+        let scroll = try scrollEvent(axis1: 4, timestamp: 4)
+        XCTAssertTrue(mapper.handle(type: .otherMouseDown, event: down))
+        XCTAssertTrue(mapper.handle(type: .mouseMoved, event: move))
+        XCTAssertTrue(mapper.gestureStateForTesting.isConsumed)
+        XCTAssertTrue(mapper.handle(type: .mouseMoved, event: extra))
+        XCTAssertFalse(mapper.handle(type: .scrollWheel, event: scroll))
+        XCTAssertEqual(mapper.gestureStateForTesting.accumulatedDx, 5)
+        XCTAssertEqual(mapper.gestureStateForTesting.accumulatedDy, 330)
+        XCTAssertEqual(mapper.gestureStateForTesting.accumulatedScrollY, 4)
     }
 
     func testMapperSignalsMovementTapForGestureHold() throws {
@@ -23,7 +122,7 @@ final class GestureStateTests: XCTestCase {
             config: AppConfig.default,
             logger: logger,
             liveEventDebug: false,
-            mxMasterRegistry: MXMasterDeviceRegistry(logger: logger, debug: false)
+            mxMasterRegistry: connectedRegistry(logger: logger, debug: false)
         )
         var activityChanges: [Bool] = []
         mapper.onGestureActivityChanged = { activityChanges.append($0) }
@@ -114,7 +213,7 @@ final class GestureStateTests: XCTestCase {
     func testInterruptionAfterConsumedGestureAllowsImmediateNewGesture() throws {
         var config = AppConfig.default
         config.threshold = 10
-        config.downAction = .disabled
+        config.gestures.down = .disabled
         let mapper = makeMapper(config: config)
         var activityChanges: [Bool] = []
         mapper.onGestureActivityChanged = { activityChanges.append($0) }
@@ -174,33 +273,38 @@ final class GestureStateTests: XCTestCase {
         assertInactiveAndCleared(mapper.gestureStateForTesting)
     }
 
-    func testHorizontalDirectionIsInvertedWhenConfigured() {
-        var left = GestureState()
-        left.begin(at: .zero)
-        left.addMovement(to: CGPoint(x: -221, y: 0), invertY: false)
-        XCTAssertEqual(
-            left.consumeAction(threshold: 220, downAction: .ctrlDown, invertDesktopDirection: true),
-            .controlArrow(.right)
-        )
-
-        var right = GestureState()
-        right.begin(at: .zero)
-        right.addMovement(to: CGPoint(x: 221, y: 0), invertY: false)
-        XCTAssertEqual(
-            right.consumeAction(threshold: 220, downAction: .ctrlDown, invertDesktopDirection: true),
-            .controlArrow(.left)
-        )
+    func testSlideReportsItsPhysicalDirection() {
+        let slides: [(CGPoint, ArrowDirection)] = [
+            (CGPoint(x: -221, y: 0), .left),
+            (CGPoint(x: 221, y: 0), .right),
+            (CGPoint(x: 0, y: -221), .up),
+            (CGPoint(x: 0, y: 221), .down)
+        ]
+        for (location, direction) in slides {
+            var state = GestureState()
+            state.begin(at: .zero)
+            state.addMovement(to: location, invertY: false)
+            XCTAssertEqual(state.consumeDirection(threshold: 220), direction)
+            XCTAssertTrue(state.isConsumed)
+        }
     }
 
-    func testHorizontalDirectionIsNaturalWhenNotInverted() {
+    func testClickIsShortAndStill() {
         var state = GestureState()
-        state.begin(at: .zero)
-        state.addMovement(to: CGPoint(x: -221, y: 0), invertY: false)
+        XCTAssertFalse(state.isClick(at: 1))
 
-        XCTAssertEqual(
-            state.consumeAction(threshold: 220, downAction: .ctrlDown, invertDesktopDirection: false),
-            .controlArrow(.left)
-        )
+        state.begin(at: .zero, timestamp: 1)
+        state.addMovement(to: CGPoint(x: 3, y: -4), invertY: false)
+        XCTAssertTrue(state.isClick(at: 2))
+        XCTAssertFalse(state.isClick(at: 1 + GestureState.clickTimeout))
+
+        // An abandoned slide is not a click, even below the slide threshold.
+        state.addMovement(to: CGPoint(x: 100, y: 0), invertY: false)
+        XCTAssertFalse(state.isClick(at: 2))
+
+        state.begin(at: .zero, timestamp: 1)
+        state.addScroll(axis1: 1, axis2: 0)
+        XCTAssertFalse(state.isClick(at: 2))
     }
 
     func testGestureTriggersOnlyOnceUntilReleaseThenResets() {
@@ -208,12 +312,9 @@ final class GestureStateTests: XCTestCase {
         state.begin(at: .zero)
         state.addMovement(to: CGPoint(x: 221, y: 0), invertY: false)
 
-        XCTAssertEqual(
-            state.consumeAction(threshold: 220, downAction: .ctrlDown, invertDesktopDirection: false),
-            .controlArrow(.right)
-        )
+        XCTAssertEqual(state.consumeDirection(threshold: 220), .right)
         state.addMovement(to: CGPoint(x: -500, y: 0), invertY: false)
-        XCTAssertNil(state.consumeAction(threshold: 220, downAction: .ctrlDown, invertDesktopDirection: false))
+        XCTAssertNil(state.consumeDirection(threshold: 220))
 
         state.end()
         XCTAssertFalse(state.isActive)
@@ -222,10 +323,7 @@ final class GestureStateTests: XCTestCase {
 
         state.begin(at: .zero)
         state.addMovement(to: CGPoint(x: 0, y: -221), invertY: false)
-        XCTAssertEqual(
-            state.consumeAction(threshold: 220, downAction: .ctrlDown, invertDesktopDirection: true),
-            .controlArrow(.up)
-        )
+        XCTAssertEqual(state.consumeDirection(threshold: 220), .up)
     }
 
     func testSideButtonsAreSuppressedDuringGestureHold() {
@@ -241,20 +339,8 @@ final class GestureStateTests: XCTestCase {
         )
         XCTAssertEqual(
             GestureState.buttonDownDecision(button: 3, buttons: buttons, gestureActive: false),
-            .commandBracket(left: true)
+            .navigate(back: true)
         )
-    }
-
-    func testDisabledDownConsumesGestureWithoutSendingArrow() {
-        var state = GestureState()
-        state.begin(at: .zero)
-        state.addMovement(to: CGPoint(x: 0, y: 221), invertY: false)
-
-        XCTAssertEqual(
-            state.consumeAction(threshold: 220, downAction: .disabled, invertDesktopDirection: true),
-            .disabledDown
-        )
-        XCTAssertTrue(state.isConsumed)
     }
 
     func testStaleHoldUsesMonotonicEventTimestamp() {
@@ -368,7 +454,7 @@ final class GestureStateTests: XCTestCase {
     func testStaleGestureButtonDownStartsANewGestureImmediately() throws {
         var config = AppConfig.default
         config.threshold = 10
-        config.downAction = .disabled
+        config.gestures.down = .disabled
         let mapper = makeMapper(config: config)
         var activityChanges: [Bool] = []
         mapper.onGestureActivityChanged = { activityChanges.append($0) }
@@ -458,8 +544,16 @@ final class GestureStateTests: XCTestCase {
             config: config,
             logger: logger,
             liveEventDebug: false,
-            mxMasterRegistry: MXMasterDeviceRegistry(logger: logger, debug: false)
+            mxMasterRegistry: connectedRegistry(logger: logger, debug: false)
         )
+    }
+
+    private func connectedRegistry(logger: DebugLogger, debug: Bool) -> MXMasterDeviceRegistry {
+        let registry = MXMasterDeviceRegistry(logger: logger, debug: debug)
+        registry.setDevicesForTesting([
+            MXMasterDeviceInfo(product: "MX Master 3S", vendorID: 0x046D, productID: nil)
+        ])
+        return registry
     }
 
     private func buttonEvent(

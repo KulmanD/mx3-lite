@@ -35,12 +35,33 @@ final class SignalController {
 }
 
 struct CLIError: Error {
+    /// EX_NOPERM: macOS has not allowed this build to control the mouse.
+    static let permissionExitCode = 77
+
     let message: String
     let exitCode: Int
 
     init(_ message: String, exitCode: Int = 1) {
         self.message = message
         self.exitCode = exitCode
+    }
+}
+
+extension CLIError {
+    /// macOS ties the permission to one build unless the app has a signing
+    /// certificate, so a rebuilt app can look allowed and still be refused.
+    static func workerExited(accessibilityGranted: Bool) -> CLIError {
+        guard !accessibilityGranted else {
+            return CLIError("worker exited immediately. Run mx3-lite run --debug to see why.")
+        }
+        return CLIError(
+            """
+            macOS is not allowing mx3-lite to control the mouse, so the worker stopped.
+            Open System Settings > Privacy & Security > Accessibility and turn on mx3-lite.
+            If it is already on, the permission belongs to an older build: remove mx3-lite from the list, then add it again. Do the same under Input Monitoring.
+            """,
+            exitCode: permissionExitCode
+        )
     }
 }
 

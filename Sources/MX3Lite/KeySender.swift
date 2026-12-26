@@ -1,5 +1,4 @@
 import CoreGraphics
-import Darwin
 import Foundation
 
 enum ArrowDirection: Equatable {
@@ -29,6 +28,37 @@ enum KeySender {
     private static let upArrowKey: CGKeyCode = 0x7E
     private static let leftBracketKey: CGKeyCode = 0x21
     private static let rightBracketKey: CGKeyCode = 0x1E
+    private static let controlKey: CGKeyCode = 0x3B
+    private static let f11Key: CGKeyCode = 0x67
+
+    // macOS registers the Spaces and Mission Control shortcuts as Control + Fn,
+    // because hardware arrow keys always carry the Fn and keypad flags.
+    // Control alone does not match them.
+    static let controlArrowFlags: CGEventFlags = [.maskControl, .maskSecondaryFn, .maskNumericPad]
+
+    static func perform(_ action: GestureAction, backend: ActionBackend, logger: DebugLogger) {
+        switch action {
+        case .desktopLeft: sendControlArrow(.left, backend: backend, logger: logger)
+        case .desktopRight: sendControlArrow(.right, backend: backend, logger: logger)
+        case .missionControl: sendControlArrow(.up, backend: backend, logger: logger)
+        case .appWindows: sendControlArrow(.down, backend: backend, logger: logger)
+        case .showDesktop: sendShowDesktop(backend: backend, logger: logger)
+        case .disabled: break
+        }
+    }
+
+    // macOS assigns Show Desktop to F11, which carries the Fn flag.
+    private static func sendShowDesktop(backend: ActionBackend, logger: DebugLogger) {
+        logger.log("posting \(backend.rawValue) F11")
+        switch backend {
+        case .cgEvent:
+            sendKey(f11Key, flags: .maskSecondaryFn)
+        case .systemEvents:
+            DispatchQueue.global(qos: .userInitiated).async {
+                runSystemEvents("key code \(f11Key)", logger: logger)
+            }
+        }
+    }
 
     static func sendControlArrow(
         _ direction: ArrowDirection,
@@ -38,21 +68,30 @@ enum KeySender {
     ) {
         let key: CGKeyCode
         switch direction {
-        case .left:
-            key = leftArrowKey
-        case .right:
-            key = rightArrowKey
-        case .up:
-            key = upArrowKey
-        case .down:
-            key = downArrowKey
+        case .left: key = leftArrowKey
+        case .right: key = rightArrowKey
+        case .up: key = upArrowKey
+        case .down: key = downArrowKey
         }
 
+        #if SHORTCUT_PROBE
+        ShortcutProbe.begin(key)
+        let backend = ShortcutProbe.backend
+        #endif
         switch backend {
         case .cgEvent:
-            postControlArrow(key, label: direction.label, logger: logger)
+            logger.log("posting HID ctrl+\(direction.label) keyCode=\(hexKeyCode(key))")
+            postControlArrow(key)
         case .systemEvents:
-            postSystemEventsControlArrow(direction, logger: logger, wait: waitForSystemEvents)
+            logger.log("posting System Events ctrl+\(direction.label) keyCode=\(key)")
+            let command = "key code \(key) using control down"
+            if waitForSystemEvents {
+                runSystemEvents(command, logger: logger)
+            } else {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    runSystemEvents(command, logger: logger)
+                }
+            }
         }
     }
 
@@ -60,20 +99,38 @@ enum KeySender {
         sendKey(left ? leftBracketKey : rightBracketKey, flags: .maskCommand)
     }
 
-    private static func postControlArrow(_ key: CGKeyCode, label: String, logger: DebugLogger) {
-        logger.log("posting HID ctrl+\(label) keyCode=\(hexKeyCode(key))")
+    static func sendControlCommandArrow(left: Bool) {
+        sendKey(left ? leftArrowKey : rightArrowKey, flags: controlArrowFlags.union(.maskCommand))
+    }
 
+    // The complete chord a keyboard produces. Releasing Control explicitly
+    // keeps the modifier from sticking to the next click or scroll.
+    static func controlArrowEvents(_ key: CGKeyCode) -> [CGEvent] {
         let source = CGEventSource(stateID: .hidSystemState)
+        let chord: [(key: CGKeyCode, down: Bool, flags: CGEventFlags)] = [
+            (controlKey, true, .maskControl),
+            (key, true, controlArrowFlags),
+            (key, false, controlArrowFlags),
+            (controlKey, false, [])
+        ]
+        let events = chord.compactMap { step -> CGEvent? in
+            let event = CGEvent(keyboardEventSource: source, virtualKey: step.key, keyDown: step.down)
+            event?.flags = step.flags
+            return event
+        }
+        // Never post a partial chord: it could leave Control held down.
+        return events.count == chord.count ? events : []
+    }
 
-        let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true)
-        down?.flags = [.maskControl]
-        down?.post(tap: .cghidEventTap)
-
-        usleep(10_000)
-
-        let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false)
-        up?.flags = [.maskControl]
-        up?.post(tap: .cghidEventTap)
+    private static func postControlArrow(_ key: CGKeyCode) {
+        for event in controlArrowEvents(key) {
+            event.post(tap: .cghidEventTap)
+            #if SHORTCUT_PROBE
+            if event.type == .keyDown && ShortcutProbe.hold > 0 {
+                usleep(ShortcutProbe.hold)
+            }
+            #endif
+        }
     }
 
     private static func sendKey(_ key: CGKeyCode, flags: CGEventFlags) {
@@ -88,45 +145,18 @@ enum KeySender {
         down.flags = flags
         up.flags = flags
         down.post(tap: .cghidEventTap)
-        usleep(10_000)
         up.post(tap: .cghidEventTap)
     }
 
-    private static func postSystemEventsControlArrow(_ direction: ArrowDirection, logger: DebugLogger, wait: Bool) {
-        let keyCode: Int
-        switch direction {
-        case .left:
-            keyCode = 123
-        case .right:
-            keyCode = 124
-        case .up:
-            keyCode = 126
-        case .down:
-            keyCode = 125
-        }
-
-        logger.log("posting System Events ctrl+\(direction.label) keyCode=\(keyCode)")
-
-        let operation = {
-            runSystemEventsKeyCode(keyCode, logger: logger)
-        }
-
-        if wait {
-            operation()
-        } else {
-            DispatchQueue.global(qos: .userInitiated).async(execute: operation)
-        }
-    }
-
-    private static func runSystemEventsKeyCode(_ keyCode: Int, logger: DebugLogger) {
+    private static func runSystemEvents(_ command: String, logger: DebugLogger) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         process.arguments = [
             "-e",
-            "tell application \"System Events\" to key code \(keyCode) using control down"
+            "tell application \"System Events\" to \(command)"
         ]
-        process.standardOutput = FileHandle(forWritingAtPath: "/dev/null")
-        process.standardError = FileHandle(forWritingAtPath: "/dev/null")
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         do {
             try process.run()
             process.waitUntilExit()

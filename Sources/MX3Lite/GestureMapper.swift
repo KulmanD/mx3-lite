@@ -51,7 +51,7 @@ final class GestureMapper {
     }
 
     var movementEventTypes: [CGEventType] {
-        config.buttons.gesture == nil ? [] : [.mouseMoved, .otherMouseDragged]
+        config.buttons.gesture == nil ? [] : [.mouseMoved, .leftMouseDragged, .otherMouseDragged]
     }
 
     func handle(type: CGEventType, event: CGEvent) -> Bool {
@@ -154,7 +154,8 @@ final class GestureMapper {
 
         evaluateGesture(source: "pointer")
 
-        return true
+        // macOS needs the original left drag to keep moving the window across Spaces.
+        return type != .leftMouseDragged
     }
 
     private func handleScroll(event: CGEvent) -> Bool {

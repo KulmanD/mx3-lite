@@ -16,6 +16,7 @@ required_paths=(
   "Sources/MX3LiteApp"
   "app/Info.plist"
   "scripts/build-app.sh"
+  "scripts/create-signing-identity.sh"
   "scripts/generate-config-defaults.swift"
   "scripts/install.sh"
   "scripts/install-app.sh"

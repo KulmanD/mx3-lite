@@ -31,6 +31,8 @@ ditto "$PROJECT_DIR/dist/mx3-lite.app" "$TEMP_DESTINATION"
 codesign --verify --deep --strict "$TEMP_DESTINATION"
 rm -rf "$APP_DESTINATION"
 mv "$TEMP_DESTINATION" "$APP_DESTINATION"
+# Spotlight would otherwise list the build output as a second mx3-lite.
+rm -rf "$PROJECT_DIR/dist/mx3-lite.app"
 
 echo "Installed app at $APP_DESTINATION"
 echo "The app and worker do not start automatically."

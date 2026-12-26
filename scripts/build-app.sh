@@ -34,11 +34,21 @@ trap 'rm -rf "$TEMP_DIR"' EXIT
 swift scripts/generate-app-icon.swift "$TEMP_DIR/AppIcon.iconset"
 iconutil -c icns "$TEMP_DIR/AppIcon.iconset" -o "$CONTENTS/Resources/AppIcon.icns"
 
-codesign --force --deep --sign - "$APP_BUNDLE"
+# Prefer the certificate from create-signing-identity.sh, so that macOS keeps the
+# app's permissions across rebuilds. Without it, sign ad hoc as before.
+SIGN_IDENTITY="$(security find-identity -p codesigning 2>/dev/null \
+  | awk '/"mx3-lite Local Signing"/ && !found { print $2; found = 1 }')" || SIGN_IDENTITY=""
+SIGNING="mx3-lite Local Signing"
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  SIGN_IDENTITY="-"
+  SIGNING="ad-hoc. Run scripts/create-signing-identity.sh to keep permissions across rebuilds"
+fi
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 plutil -lint "$CONTENTS/Info.plist" >/dev/null
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "Built $APP_BUNDLE"
 echo "Version: $APP_VERSION"
-echo "Signing: ad-hoc (Developer ID signing and notarization are required for public distribution)"
+echo "Signing: $SIGNING"
+echo "Developer ID signing and notarization are required for public distribution."
 echo "No launch agent or login item was created."

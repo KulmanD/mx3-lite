@@ -16,7 +16,25 @@ final class GestureStateTests: XCTestCase {
         XCTAssertEqual(mapper.primaryEventTypes, [.otherMouseDown, .otherMouseUp])
         XCTAssertTrue(mapper.usesConnectionGatedScroll)
         XCTAssertTrue(mapper.eventTypes.contains(.scrollWheel))
-        XCTAssertEqual(mapper.movementEventTypes, [.mouseMoved, .otherMouseDragged])
+        XCTAssertEqual(mapper.movementEventTypes, [.mouseMoved, .leftMouseDragged, .otherMouseDragged])
+
+        config.buttons.gesture = nil
+        XCTAssertTrue(makeMapper(config: config).movementEventTypes.isEmpty)
+    }
+
+    func testLeftDragContributesToGestureWithoutBeingSuppressed() throws {
+        var config = AppConfig.default
+        config.threshold = 100
+        let mapper = makeMapper(config: config)
+        let drag = try mouseEvent(type: .leftMouseDragged, location: CGPoint(x: 20, y: 0), timestamp: 2)
+
+        XCTAssertTrue(mapper.handle(type: .otherMouseDown, event: try buttonEvent(type: .otherMouseDown, timestamp: 1)))
+        XCTAssertFalse(mapper.handle(type: .leftMouseDragged, event: drag))
+        XCTAssertEqual(mapper.gestureStateForTesting.accumulatedDx, 20)
+
+        let otherDrag = try mouseEvent(type: .otherMouseDragged, location: CGPoint(x: 30, y: 0), timestamp: 3)
+        XCTAssertTrue(mapper.handle(type: .otherMouseDragged, event: otherDrag))
+        XCTAssertEqual(mapper.gestureStateForTesting.accumulatedDx, 30)
     }
 
     func testConnectionEdgesAndHoldControlScrollTap() {

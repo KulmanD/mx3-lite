@@ -75,7 +75,7 @@ final class GestureMapper {
     }
 
     var movementEventTypes: [CGEventType] {
-        config.buttons.gesture == nil ? [] : [.mouseMoved, .otherMouseDragged]
+        config.buttons.gesture == nil ? [] : [.mouseMoved, .leftMouseDragged, .otherMouseDragged]
     }
 
     func handle(type: CGEventType, event: CGEvent) -> Bool {
@@ -210,7 +210,8 @@ final class GestureMapper {
             return false
         }
 
-        // A left drag must keep reaching macOS, or the dragged window stops moving.
+        // A left drag must keep reaching macOS, or a dragged window stops
+        // following the pointer across Spaces.
         let suppressed = type != .leftMouseDragged
 
         // Keep suppressing movement until release, even after the one allowed action.

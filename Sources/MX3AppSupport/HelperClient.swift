@@ -11,6 +11,9 @@ public struct HelperCommandResult: Equatable, Sendable {
         self.standardError = standardError
     }
 
+    /// The helper's exit code when macOS refuses to let the worker run.
+    public var needsPermission: Bool { exitCode == 77 }
+
     public var combinedOutput: String {
         [standardOutput, standardError]
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

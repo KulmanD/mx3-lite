@@ -102,6 +102,7 @@ for arch in "${ARCHES[@]}"; do
     verify_args+=(--require-gatekeeper)
   fi
   bash "$SCRIPT_DIR/verify-release.sh" "${verify_args[@]}" "$ARCHIVE"
+  rm -rf "$STAGE_DIR"
 done
 
 (

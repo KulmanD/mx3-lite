@@ -260,15 +260,20 @@ Default config, based on the captured MX Master 3S CGEvent button IDs:
     "forward" : 4,
     "gesture" : 5
   },
-  "actionBackend" : "systemEvents",
+  "actionBackend" : "cgEvent",
   "allowGlobalScrollTransform" : false,
-  "downAction" : "ctrlDown",
+  "gestures" : {
+    "click" : "disabled",
+    "down" : "appWindows",
+    "left" : "desktopRight",
+    "right" : "desktopLeft",
+    "up" : "missionControl"
+  },
   "freeSpinDamping" : 0.75,
-  "invertDesktopGestureDirection" : true,
   "invertHorizontalScroll" : false,
   "invertVerticalScroll" : true,
   "invertY" : false,
-  "maxScrollStep" : 8,
+  "maxScrollStep" : 5,
   "ratchetStepMultiplier" : 1,
   "scrollAcceleration" : 1,
   "scrollDeadzone" : 0,
@@ -276,7 +281,7 @@ Default config, based on the captured MX Master 3S CGEvent button IDs:
   "scrollTransformMode" : "mxMasterOnly",
   "smoothScroll" : true,
   "smoothScrollFactor" : 0.35,
-  "smoothScrollMode" : "ema",
+  "smoothScrollMode" : "displayPaced",
   "threshold" : 220
 }
 ```
@@ -290,15 +295,20 @@ Set a button ID to `null` to disable that mapping. For example:
     "forward" : 4,
     "gesture" : 5
   },
-  "actionBackend" : "systemEvents",
+  "actionBackend" : "cgEvent",
   "allowGlobalScrollTransform" : false,
-  "downAction" : "ctrlDown",
+  "gestures" : {
+    "click" : "disabled",
+    "down" : "appWindows",
+    "left" : "desktopRight",
+    "right" : "desktopLeft",
+    "up" : "missionControl"
+  },
   "freeSpinDamping" : 0.75,
-  "invertDesktopGestureDirection" : true,
   "invertHorizontalScroll" : false,
   "invertVerticalScroll" : true,
   "invertY" : false,
-  "maxScrollStep" : 8,
+  "maxScrollStep" : 5,
   "ratchetStepMultiplier" : 1,
   "scrollAcceleration" : 1,
   "scrollDeadzone" : 0,
@@ -306,24 +316,29 @@ Set a button ID to `null` to disable that mapping. For example:
   "scrollTransformMode" : "mxMasterOnly",
   "smoothScroll" : true,
   "smoothScrollFactor" : 0.35,
-  "smoothScrollMode" : "ema",
+  "smoothScrollMode" : "displayPaced",
   "threshold" : 220
 }
 ```
 
 `threshold` is measured in accumulated mouse delta while the gesture button is held. The default `220` is intentionally conservative to avoid accidental Mission Control / desktop switching.
 
-`invertDesktopGestureDirection` controls only horizontal desktop gestures:
+`gestures` sets the action for each slide and for a click of the gesture button. Each value can be:
 
-- `true`: gesture-left posts the same action as `mxmaster test-right`; gesture-right posts the same action as `mxmaster test-left`.
-- `false`: gesture-left posts the same action as `mxmaster test-left`; gesture-right posts the same action as `mxmaster test-right`.
+- `"desktopLeft"` or `"desktopRight"`: `Ctrl + Left Arrow` or `Ctrl + Right Arrow`.
+- `"missionControl"`: `Ctrl + Up Arrow`.
+- `"appWindows"`: `Ctrl + Down Arrow`.
+- `"showDesktop"`: `F11`.
+- `"disabled"`: no action.
 
-Vertical gestures are unchanged. Gesture-up always posts the same action as `mxmaster test-up`.
+These are the default macOS shortcuts. An action does nothing if its shortcut was changed or turned off in System Settings. A click is a press shorter than half a second with almost no movement.
+
+A missing or unknown entry uses its default. Files without `gestures` keep the behavior of the older `invertDesktopGestureDirection` and `downAction` settings. Saving from the app replaces those two settings with `gestures`.
 
 `actionBackend` can be:
 
-- `"cgEvent"`: HID-level `CGEvent` keyDown/keyUp posting.
-- `"systemEvents"`: default for now, using System Events `key code 123/124/126 using control down` for Ctrl+Left/Right/Up.
+- `"cgEvent"`: default. HID-level `CGEvent` posting of the full Control + Arrow chord, including the Fn flag that macOS requires for the Spaces and Mission Control shortcuts, with no intentional delay between events.
+- `"systemEvents"`: starts System Events through `osascript` for each action, for Ctrl+Left/Right/Up/Down.
 
 Scroll transform settings:
 
@@ -338,15 +353,17 @@ Scroll transform settings:
 - `scrollAcceleration`: optional nonlinear acceleration. `1.0` is neutral.
 - `ratchetStepMultiplier`: extra multiplier for clicky ratchet wheel steps. `1.0` is neutral.
 - `smoothScroll`: enables the configured smoothing mode after inversion and scaling. The default is enabled but conservative.
-- `smoothScrollMode`: `"ema"`, `"dampenSpikes"`, or `"inertia"`.
+- `smoothScrollMode`: `"displayPaced"` (default), `"ema"`, `"dampenSpikes"`, or `"inertia"`. Existing files keep their saved selection.
 - `smoothScrollFactor`: for `"ema"`, how much previous scroll state is retained. `0.35` reduces jitter without adding a long tail.
 - `scrollDeadzone`: drops tiny transformed deltas at or below this value. `0` disables the deadzone.
-- `maxScrollStep`: clamps final transformed steps. `8` is a conservative cap for free-spin bursts.
-- `freeSpinDamping`: in `"dampenSpikes"` mode, scales clamped spike bursts. `0.75` keeps bursts shorter.
+- `maxScrollStep`: clamps final steps in the in-place transformer. The default is `5`.
+- `freeSpinDamping`: in `"dampenSpikes"` mode, sets where compression starts as a fraction of `maxScrollStep`. Lower values start compression earlier. At `1`, only the hard cap applies.
 
 When `scrollTransformMode` is `"mxMasterOnly"`, inversion and smoothing are applied only to events classified as MX Master scroll events. MacBook trackpad events should pass through unchanged. In `"global"` fallback mode, scroll transform settings apply to every non-gesture scroll event.
 
-`mx3-lite --debug-scroll` prints each stage:
+`"displayPaced"` applies to unmodified vertical wheel events in MX Master only mode. It emits the first step immediately and schedules the remaining movement on display refreshes. The display link stops when the movement drains. Other eligible events use the EMA transformer, including horizontal scrolling and global mode. The paced vertical path uses its own distance curve without the in-place step cap.
+
+`mx3-lite --debug-scroll` prints each stage of the in-place transformer:
 
 - raw delta
 - after inversion
@@ -359,13 +376,22 @@ Recommended presets:
 ```json
 {
   "smoothScroll" : true,
+  "smoothScrollMode" : "displayPaced"
+}
+```
+
+Use this for the default vertical wheel response.
+
+```json
+{
+  "smoothScroll" : true,
   "smoothScrollMode" : "ema",
   "smoothScrollFactor" : 0.35,
   "maxScrollStep" : 8
 }
 ```
 
-Use this as the default starting point. It reduces jitter while keeping wheel response close to immediate.
+Use this to smooth each incoming event in place.
 
 ```json
 {
@@ -390,17 +416,24 @@ Use this to keep inversion/device filtering with no smoothing and a very loose s
 
 `"inertia"` is experimental and optional. It uses lightweight fractional carry on incoming scroll events rather than a background timer by default, because timer-based synthetic scroll can feel laggy and is more CPU-sensitive.
 
-Config validation is conservative. Unknown `actionBackend` values fall back to `"systemEvents"`, unknown `scrollTransformMode` values fall back to `"mxMasterOnly"`, `smoothScrollFactor` is clamped to `0...0.95`, `scrollMultiplier` is clamped to `0.1...5`, and `maxScrollStep` is clamped to `1...100`. `mxmaster config` prints warnings when a value was clamped or replaced.
+Config validation is conservative. Unknown `actionBackend` values fall back to `"cgEvent"`, unknown `scrollTransformMode` values fall back to `"mxMasterOnly"`, `smoothScrollFactor` is clamped to `0...0.95`, `scrollMultiplier` is clamped to `0.1...5`, and `maxScrollStep` is clamped to `1...100`. `mxmaster config` prints warnings when a value was clamped or replaced.
 
-CGEvent scroll events do not expose a reliable vendor/product device identity. `mxMasterOnly` uses IOHIDManager to detect MX Master devices and recent MX Master wheel input, plus CGEvent continuity fields to avoid transforming trackpad scrolling. If that is not sufficient on a specific macOS setup, use `mx3-lite --debug-scroll` to inspect the event fields, or set `"scrollTransformMode" : "global"` as a fallback.
+### Telling mice apart
+
+Side buttons, gestures, and `mxMasterOnly` scrolling apply only to the MX Master. macOS attaches the sending device to most hardware mouse events in an undocumented event field, and the worker looks up that device's name. When macOS attaches no sender, which can happen with Bluetooth mice and on macOS 27, the worker does the following:
+
+- Buttons: accepts the event while an MX Master is connected, unless only another mouse reports that button as pressed.
+- Scrolling: accepts any non-continuous wheel event while an MX Master is connected.
+
+A Logitech USB receiver hides the name of the paired mouse. Its buttons are accepted, but its wheel is not transformed. Use `mxmaster debug` to see the origin of each button press.
+
+`mxMasterOnly` uses IOHIDManager to detect connected MX Master devices and passes continuous scroll events through unchanged. The normal worker disables the MX-only scroll tap when the last MX Master disconnects, except during a gesture hold. Debug mode also records recent HID wheel input for diagnostics. If that is not sufficient on a specific macOS setup, use `mx3-lite --debug-scroll` to inspect the event fields, or set `"scrollTransformMode" : "global"` as a fallback.
 
 If vertical gestures are reversed on your machine, set:
 
 ```json
 "invertY" : true
 ```
-
-Set `"downAction" : "disabled"` if you do not want slide down to send `Ctrl + Down Arrow`.
 
 ## Run
 
@@ -471,12 +504,11 @@ Each mapping is inactive if its required button ID is `null` or missing from `co
 
 Configured behavior:
 
-- Back side button -> `Cmd + [`
-- Forward side button -> `Cmd + ]`
-- Hold gesture button and slide left -> `Ctrl + Left Arrow`
-- Hold gesture button and slide right -> `Ctrl + Right Arrow`
-- Hold gesture button and slide up -> `Ctrl + Up Arrow`
-- Hold gesture button and slide down -> `Ctrl + Down Arrow`, unless disabled
+- Back and Forward side buttons -> depends on the app in front:
+  - `Cmd + [` and `Cmd + ]` in Safari, Finder, System Settings, other Apple apps with history, Slack, Discord, and Notion
+  - `Ctrl + Cmd + Left Arrow` and `Ctrl + Cmd + Right Arrow` in Xcode
+  - the standard mouse back and forward buttons everywhere else, including Chrome, Firefox, and VS Code
+- Hold gesture button and slide, or click it -> the action chosen in `gestures`
 
 After one gesture action triggers, further movement is ignored until the gesture button is released.
 

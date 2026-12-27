@@ -2,19 +2,39 @@ import CoreGraphics
 import Foundation
 
 final class GestureMapper {
+    /// What happened to a button's press, so that its release matches.
+    private enum HeldButton {
+        case suppressed
+        case passedAs(Int64)
+    }
+
     private let config: AppConfig
     private let logger: DebugLogger
     private let liveEventDebug: Bool
     private let mxMasterRegistry: MXMasterDeviceRegistry
-    private let scrollTransformer = ScrollTransformer()
+    private let scrollTransformer: ScrollTransformer
+    private let frameScroll: FrameScroll?
+    private let frontAppID: () -> String?
     private var gestureState = GestureState()
+    private var heldButtons: [Int: HeldButton] = [:]
     var onGestureActivityChanged: ((Bool) -> Void)?
 
-    init(config: AppConfig, logger: DebugLogger, liveEventDebug: Bool, mxMasterRegistry: MXMasterDeviceRegistry) {
+    init(
+        config: AppConfig,
+        logger: DebugLogger,
+        liveEventDebug: Bool,
+        mxMasterRegistry: MXMasterDeviceRegistry,
+        frontAppID: @escaping () -> String? = SideButtonNavigation.frontAppID
+    ) {
         self.config = config
+        let transformer = ScrollTransformer(config: config)
+        self.scrollTransformer = transformer
+        self.frameScroll = config.smoothScroll && config.smoothScrollMode == .displayPaced
+            && config.scrollTransformMode == .mxMasterOnly ? FrameScroll(transformer: transformer) : nil
         self.logger = logger
         self.liveEventDebug = liveEventDebug
         self.mxMasterRegistry = mxMasterRegistry
+        self.frontAppID = frontAppID
     }
 
     var eventTypes: [CGEventType] {
@@ -34,7 +54,11 @@ final class GestureMapper {
             ]
         }
 
-        return primaryEventTypes + movementEventTypes
+        return primaryEventTypes + movementEventTypes + (usesConnectionGatedScroll ? [.scrollWheel] : [])
+    }
+
+    var usesConnectionGatedScroll: Bool {
+        config.scrollTransformMode == .mxMasterOnly && !logger.isEnabled && !liveEventDebug
     }
 
     var primaryEventTypes: [CGEventType] {
@@ -43,7 +67,7 @@ final class GestureMapper {
             types.append(contentsOf: [.otherMouseDown, .otherMouseUp])
         }
 
-        if config.scrollTransformMode != .disabled {
+        if config.scrollTransformMode != .disabled && !usesConnectionGatedScroll {
             types.append(.scrollWheel)
         }
 
@@ -55,6 +79,7 @@ final class GestureMapper {
     }
 
     func handle(type: CGEventType, event: CGEvent) -> Bool {
+        if type.isMouseButtonEvent { cancelDisplayPacedScroll() }
         let suppressed: Bool
         switch type {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
@@ -77,12 +102,17 @@ final class GestureMapper {
     }
 
     func cancelGestureForEventTapInterruption() {
+        cancelDisplayPacedScroll()
         guard gestureState.isActive else {
             return
         }
 
         gestureState.end()
         onGestureActivityChanged?(false)
+    }
+
+    func cancelDisplayPacedScroll() {
+        frameScroll?.cancel()
     }
 
 #if DEBUG
@@ -97,7 +127,17 @@ final class GestureMapper {
             _ = cancelGestureIfStale(event: event)
         }
 
-        switch GestureState.buttonDownDecision(button: button, buttons: config.buttons, gestureActive: gestureState.isActive) {
+        let decision = GestureState.buttonDownDecision(
+            button: button,
+            buttons: config.buttons,
+            gestureActive: gestureState.isActive
+        )
+        guard decision != .passThrough, mxMasterRegistry.ownsButton(button, event: event) else {
+            return false
+        }
+
+        heldButtons[button] = .suppressed
+        switch decision {
         case .beginGesture:
             gestureState.begin(at: event.location, timestamp: event.timestamp)
             onGestureActivityChanged?(true)
@@ -106,11 +146,29 @@ final class GestureMapper {
         case .suppressSideButton:
             logger.log("side button suppressed during gesture hold button=\(button)")
             return true
-        case .commandBracket(let left):
-            logger.log("\(left ? "back" : "forward") button=\(button) -> cmd+\(left ? "[" : "]")")
-            KeySender.sendCommandBracket(left: left)
-            return true
+        case .navigate(let back):
+            return navigate(back: back, button: button, event: event)
         case .passThrough:
+            return false
+        }
+    }
+
+    private func navigate(back: Bool, button: Int, event: CGEvent) -> Bool {
+        let app = frontAppID()
+        let method = SideButtonNavigation.method(for: app)
+        logger.log("\(back ? "back" : "forward") button=\(button) app=\(app ?? "unknown") -> \(method)")
+        switch method {
+        case .commandBracket:
+            KeySender.sendCommandBracket(left: back)
+            return true
+        case .controlCommandArrow:
+            KeySender.sendControlCommandArrow(left: back)
+            return true
+        case .mouseButton:
+            // The app handles the button itself, so let the real event through.
+            let standard = back ? SideButtonNavigation.backButton : SideButtonNavigation.forwardButton
+            heldButtons[button] = .passedAs(standard)
+            event.setIntegerValueField(.mouseEventButtonNumber, value: standard)
             return false
         }
     }
@@ -119,20 +177,29 @@ final class GestureMapper {
         let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
         let staleGestureCancelled = gestureState.isActive && cancelGestureIfStale(event: event)
 
-        if matches(button, config.buttons.gesture) {
-            if !staleGestureCancelled {
-                logger.log("gesture end button=\(button) final accumulatedDx=\(format(gestureState.accumulatedDx)) accumulatedDy=\(format(gestureState.accumulatedDy)) accumulatedScrollX=\(format(gestureState.accumulatedScrollX)) accumulatedScrollY=\(format(gestureState.accumulatedScrollY))")
-                gestureState.end()
-                onGestureActivityChanged?(false)
+        // Another mouse can release the same button while this one is held.
+        guard let held = heldButtons[button], mxMasterRegistry.origin(of: event) != .otherDevice else {
+            return false
+        }
+        heldButtons[button] = nil
+
+        if button == config.buttons.gesture, gestureState.isActive, !staleGestureCancelled {
+            logger.log("gesture end button=\(button) final accumulatedDx=\(format(gestureState.accumulatedDx)) accumulatedDy=\(format(gestureState.accumulatedDy)) accumulatedScrollX=\(format(gestureState.accumulatedScrollX)) accumulatedScrollY=\(format(gestureState.accumulatedScrollY))")
+            let clicked = gestureState.isClick(at: event.timestamp)
+            gestureState.end()
+            onGestureActivityChanged?(false)
+            if clicked {
+                perform(config.gestures.click, source: "click")
             }
-            return true
         }
 
-        if matchesSideButton(button) {
+        switch held {
+        case .suppressed:
             return true
+        case .passedAs(let standard):
+            event.setIntegerValueField(.mouseEventButtonNumber, value: standard)
+            return false
         }
-
-        return false
     }
 
     private func handleMovement(type: CGEventType, event: CGEvent) -> Bool {
@@ -143,31 +210,35 @@ final class GestureMapper {
             return false
         }
 
-        let currentLocation = event.location
-        let previousLocation = gestureState.lastLocation ?? currentLocation
-        let stepDx = Double(currentLocation.x - previousLocation.x)
-        let rawStepDy = Double(currentLocation.y - previousLocation.y)
-        let stepDy = config.invertY ? -rawStepDy : rawStepDy
-        gestureState.addMovement(to: currentLocation, invertY: config.invertY)
+        // A left drag must keep reaching macOS, or a dragged window stops
+        // following the pointer across Spaces.
+        let suppressed = type != .leftMouseDragged
 
-        logger.log("gesture move type=\(type.label) stepDx=\(format(stepDx)) stepDy=\(format(stepDy)) accumulatedDx=\(format(gestureState.accumulatedDx)) accumulatedDy=\(format(gestureState.accumulatedDy))")
+        // Keep suppressing movement until release, even after the one allowed action.
+        if gestureState.isConsumed && !logger.isEnabled {
+            return suppressed
+        }
+        let step = gestureState.addMovement(to: event.location, invertY: config.invertY)
+
+        logger.log("gesture move type=\(type.label) stepDx=\(format(step.dx)) stepDy=\(format(step.dy)) accumulatedDx=\(format(gestureState.accumulatedDx)) accumulatedDy=\(format(gestureState.accumulatedDy))")
 
         evaluateGesture(source: "pointer")
 
-        // macOS needs the original left drag to keep moving the window across Spaces.
-        return type != .leftMouseDragged
+        return suppressed
     }
 
     private func handleScroll(event: CGEvent) -> Bool {
+        if frameScroll != nil && FrameScroll.isPostedFrame(event) { return false }
         guard gestureState.isActive else {
-            transformInactiveScroll(event: event)
-            return false
+            return transformInactiveScroll(event: event)
         }
         guard !cancelGestureIfStale(event: event) else {
-            transformInactiveScroll(event: event)
-            return false
+            return transformInactiveScroll(event: event)
         }
 
+        if gestureState.isConsumed && !logger.isEnabled {
+            return false
+        }
         let axis1 = Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis1))
         let axis2 = Double(event.getIntegerValueField(.scrollWheelEventDeltaAxis2))
 
@@ -191,33 +262,32 @@ final class GestureMapper {
         return true
     }
 
-    private func transformInactiveScroll(event: CGEvent) {
+    private func transformInactiveScroll(event: CGEvent) -> Bool {
+        if let suppressed = frameScroll?.handle(event, connected: mxMasterRegistry.mayOwnScroll(event)) {
+            return suppressed
+        }
         if let result = scrollTransformer.apply(
             to: event,
-            config: config,
             mxMasterRegistry: mxMasterRegistry,
             captureDebug: liveEventDebug
         ) {
             logger.log(result.debugDescription(prefix: "scroll transform"))
         }
+        return false
     }
 
     private func evaluateGesture(source: String) {
-        guard let action = gestureState.consumeAction(
-            threshold: config.threshold,
-            downAction: config.downAction,
-            invertDesktopDirection: config.invertDesktopGestureDirection
-        ) else {
+        guard let direction = gestureState.consumeDirection(threshold: config.threshold) else {
             return
         }
 
-        switch action {
-        case .controlArrow(let direction):
-            logger.log("gesture action=ctrl+\(direction.label) source=\(source) invertDesktopGestureDirection=\(config.invertDesktopGestureDirection) accumulatedDx=\(format(gestureState.accumulatedDx)) accumulatedDy=\(format(gestureState.accumulatedDy)) accumulatedScrollX=\(format(gestureState.accumulatedScrollX)) accumulatedScrollY=\(format(gestureState.accumulatedScrollY))")
-            KeySender.sendControlArrow(direction, backend: config.actionBackend, logger: logger)
-        case .disabledDown:
-            logger.log("gesture down source=\(source) disabled accumulatedDx=\(format(gestureState.accumulatedDx)) accumulatedDy=\(format(gestureState.accumulatedDy)) accumulatedScrollX=\(format(gestureState.accumulatedScrollX)) accumulatedScrollY=\(format(gestureState.accumulatedScrollY))")
-        }
+        logger.log("gesture direction=\(direction.label) source=\(source) accumulatedDx=\(format(gestureState.accumulatedDx)) accumulatedDy=\(format(gestureState.accumulatedDy)) accumulatedScrollX=\(format(gestureState.accumulatedScrollX)) accumulatedScrollY=\(format(gestureState.accumulatedScrollY))")
+        perform(config.gestures.action(for: direction), source: direction.label)
+    }
+
+    private func perform(_ action: GestureAction, source: String) {
+        logger.log("gesture action=\(action.rawValue) source=\(source)")
+        KeySender.perform(action, backend: config.actionBackend, logger: logger)
     }
 
     private func logEvent(type: CGEventType, event: CGEvent, suppressed: Bool) {
@@ -262,16 +332,5 @@ final class GestureMapper {
 
     private func format(_ value: Double) -> String {
         String(format: "%.1f", value)
-    }
-
-    private func matches(_ button: Int, _ configuredButton: Int?) -> Bool {
-        guard let configuredButton else {
-            return false
-        }
-        return button == configuredButton
-    }
-
-    private func matchesSideButton(_ button: Int) -> Bool {
-        matches(button, config.buttons.back) || matches(button, config.buttons.forward)
     }
 }

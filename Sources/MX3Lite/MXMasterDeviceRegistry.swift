@@ -37,16 +37,90 @@ struct MXMasterDeviceSnapshot {
 }
 
 final class MXMasterDeviceRegistry {
-    private static let logitechVendorID = 0x046D
+    private static let logitechVendorID = EventOriginResolver.logitechVendorID
     private let logger: DebugLogger
     private let debug: Bool
     private var manager: IOHIDManager?
-    private var connectedDevices: [MXMasterDeviceInfo] = []
+    var onConnectionChanged: ((Bool) -> Void)?
+    var hasConnectedDevice: Bool { !connectedDevices.isEmpty }
+    private var originResolver: EventOriginResolver
+    private var connectedDevices: [MXMasterDeviceInfo] = [] {
+        didSet {
+            if oldValue.isEmpty != connectedDevices.isEmpty {
+                onConnectionChanged?(hasConnectedDevice)
+            }
+        }
+    }
+
+    #if DEBUG || INPUT_PROBE
+    func setDevicesForTesting(_ devices: [MXMasterDeviceInfo]) {
+        connectedDevices = devices
+    }
+    #endif
     private var recentScrollSignal: MXMasterScrollSignal?
 
-    init(logger: DebugLogger, debug: Bool) {
+    init(logger: DebugLogger, debug: Bool, originResolver: EventOriginResolver = EventOriginResolver()) {
         self.logger = logger
         self.debug = debug
+        self.originResolver = originResolver
+    }
+
+    func origin(of event: CGEvent) -> EventOrigin {
+        originResolver.origin(of: event)
+    }
+
+    /// Whether a button event may be remapped. Another mouse keeps its buttons.
+    func ownsButton(_ button: Int, event: CGEvent) -> Bool {
+        let origin = origin(of: event)
+        let owned: Bool
+        switch origin {
+        case .mxMaster, .receiver:
+            owned = true
+        case .otherDevice:
+            owned = false
+        case .unknown:
+            // Keep the MX Master working when macOS names no sender. Leave the
+            // event alone only on clear evidence that another mouse sent it.
+            owned = hasConnectedDevice && !isHeldOnlyByAnotherMouse(button)
+        }
+        if debug {
+            logger.log("button=\(button) origin=\(origin) owned=\(owned)")
+        }
+        return owned
+    }
+
+    /// Whether a wheel event may come from the MX Master.
+    func mayOwnScroll(_ event: CGEvent) -> Bool {
+        guard hasConnectedDevice else { return false }
+        let origin = origin(of: event)
+        return origin == .mxMaster || origin == .unknown
+    }
+
+    private func isHeldOnlyByAnotherMouse(_ button: Int) -> Bool {
+        guard let manager, let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else {
+            return false
+        }
+        var heldByAnother = false
+        for device in devices where Self.isHeld(button, on: device) {
+            if Self.mxMasterInfo(for: device) != nil { return false }
+            heldByAnother = true
+        }
+        return heldByAnother
+    }
+
+    private static func isHeld(_ button: Int, on device: IOHIDDevice) -> Bool {
+        // HID numbers buttons from one, CGEvent from zero.
+        let matching: [String: Any] = [
+            kIOHIDElementUsagePageKey: kHIDPage_Button,
+            kIOHIDElementUsageKey: button + 1
+        ]
+        let elements = IOHIDDeviceCopyMatchingElements(device, matching as CFDictionary, 0) as? [IOHIDElement] ?? []
+        return elements.contains { element in
+            let value = UnsafeMutablePointer<Unmanaged<IOHIDValue>>.allocate(capacity: 1)
+            defer { value.deallocate() }
+            guard IOHIDDeviceGetValue(device, element, value) == kIOReturnSuccess else { return false }
+            return IOHIDValueGetIntegerValue(value.pointee.takeUnretainedValue()) != 0
+        }
     }
 
     static func connectedDeviceSnapshot() -> MXMasterDeviceSnapshot {
@@ -85,14 +159,19 @@ final class MXMasterDeviceRegistry {
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         self.manager = manager
 
-        let matching: [String: Any] = [
-            kIOHIDVendorIDKey as String: MXMasterDeviceRegistry.logitechVendorID
+        // Other mice are needed only to tell whose button is down when macOS
+        // attaches no sender. Everything else ignores them.
+        let matching: [[String: Any]] = [
+            [kIOHIDVendorIDKey: MXMasterDeviceRegistry.logitechVendorID],
+            [kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop, kIOHIDDeviceUsageKey: kHIDUsage_GD_Mouse]
         ]
 
-        IOHIDManagerSetDeviceMatching(manager, matching as CFDictionary)
+        IOHIDManagerSetDeviceMatchingMultiple(manager, matching as CFArray)
         IOHIDManagerRegisterDeviceMatchingCallback(manager, mxMasterDeviceMatchingCallback, Unmanaged.passUnretained(self).toOpaque())
         IOHIDManagerRegisterDeviceRemovalCallback(manager, mxMasterDeviceRemovalCallback, Unmanaged.passUnretained(self).toOpaque())
-        IOHIDManagerRegisterInputValueCallback(manager, mxMasterInputValueCallback, Unmanaged.passUnretained(self).toOpaque())
+        if debug {
+            IOHIDManagerRegisterInputValueCallback(manager, mxMasterInputValueCallback, Unmanaged.passUnretained(self).toOpaque())
+        }
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
 
         let openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
@@ -112,20 +191,7 @@ final class MXMasterDeviceRegistry {
         IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
     }
 
-    func isMXMasterScrollEvent(_ event: CGEvent) -> Bool {
-        guard !connectedDevices.isEmpty else {
-            return false
-        }
-
-        let isContinuous = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
-        if isContinuous {
-            return false
-        }
-
-        return true
-    }
-
-    func classify(scrollEvent event: CGEvent) -> MXMasterClassification {
+    func classify(_ event: CGEvent, isContinuous: Bool) -> MXMasterClassification {
         guard !connectedDevices.isEmpty else {
             return MXMasterClassification(
                 isMXMaster: false,
@@ -136,11 +202,21 @@ final class MXMasterDeviceRegistry {
             )
         }
 
-        let isContinuous = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
         if isContinuous {
             return MXMasterClassification(
                 isMXMaster: false,
                 reason: "continuous scroll event, likely trackpad",
+                connectedDevices: connectedDevices,
+                recentSignal: recentScrollSignal,
+                recentSignalAgeMs: recentSignalAgeMs()
+            )
+        }
+
+        let origin = origin(of: event)
+        if origin != .unknown {
+            return MXMasterClassification(
+                isMXMaster: origin == .mxMaster,
+                reason: origin == .mxMaster ? "event sender is the MX Master" : "event sender is another device",
                 connectedDevices: connectedDevices,
                 recentSignal: recentScrollSignal,
                 recentSignalAgeMs: recentSignalAgeMs()
@@ -159,7 +235,7 @@ final class MXMasterDeviceRegistry {
 
         return MXMasterClassification(
             isMXMaster: true,
-            reason: "non-continuous scroll while MX Master is connected; CGEvent has no reliable per-device vendor/product field",
+            reason: "non-continuous scroll while MX Master is connected; macOS attached no sender",
             connectedDevices: connectedDevices,
             recentSignal: recentScrollSignal,
             recentSignalAgeMs: recentSignalAgeMs()
@@ -167,6 +243,7 @@ final class MXMasterDeviceRegistry {
     }
 
     fileprivate func refreshDevices() {
+        originResolver.forgetSenders()
         guard let manager, let deviceSet = IOHIDManagerCopyDevices(manager) else {
             connectedDevices = []
             return
@@ -237,7 +314,7 @@ final class MXMasterDeviceRegistry {
         }
 
         let product = stringProperty(kIOHIDProductKey as CFString, device: device) ?? "unknown"
-        guard product.range(of: "MX Master", options: [.caseInsensitive, .diacriticInsensitive]) != nil else {
+        guard EventOriginResolver.isMXMaster(product) else {
             return nil
         }
 

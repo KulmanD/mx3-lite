@@ -25,12 +25,77 @@ public struct AppButtonSettings: Codable, Equatable, Sendable {
     }
 }
 
-public enum AppDownAction: String, Codable, CaseIterable, Identifiable, Sendable {
-    case ctrlDown
+public enum AppGestureAction: String, Codable, CaseIterable, Identifiable, Sendable {
+    case desktopLeft
+    case desktopRight
+    case missionControl
+    case appWindows
+    case showDesktop
     case disabled
 
     public var id: String { rawValue }
-    public var title: String { self == .ctrlDown ? "Control + Down" : "Disabled" }
+    public var title: String {
+        switch self {
+        case .desktopLeft: return "Desktop to the left"
+        case .desktopRight: return "Desktop to the right"
+        case .missionControl: return "Mission Control"
+        case .appWindows: return "App windows"
+        case .showDesktop: return "Show desktop"
+        case .disabled: return "Do nothing"
+        }
+    }
+}
+
+public struct AppGestureSettings: Codable, Equatable, Sendable {
+    public var left: AppGestureAction
+    public var right: AppGestureAction
+    public var up: AppGestureAction
+    public var down: AppGestureAction
+    public var click: AppGestureAction
+
+    public static let `default` = AppGestureSettings(
+        left: ConfigDefaults.gestureLeft,
+        right: ConfigDefaults.gestureRight,
+        up: ConfigDefaults.gestureUp,
+        down: ConfigDefaults.gestureDown,
+        click: ConfigDefaults.gestureClick
+    )
+
+    /// Reads the current setting. Files written before gestures were
+    /// selectable used two other settings, whose behavior is kept.
+    init(config: [String: Any]) {
+        self = .default
+        if let inverted = config["invertDesktopGestureDirection"] as? Bool {
+            left = inverted ? .desktopRight : .desktopLeft
+            right = inverted ? .desktopLeft : .desktopRight
+        }
+        if config["downAction"] as? String == "disabled" {
+            down = .disabled
+        }
+        let gestures = config["gestures"] as? [String: Any] ?? [:]
+        func action(_ key: String, _ fallback: AppGestureAction) -> AppGestureAction {
+            (gestures[key] as? String).flatMap(AppGestureAction.init) ?? fallback
+        }
+        left = action("left", left)
+        right = action("right", right)
+        up = action("up", up)
+        down = action("down", down)
+        click = action("click", click)
+    }
+
+    public init(
+        left: AppGestureAction,
+        right: AppGestureAction,
+        up: AppGestureAction,
+        down: AppGestureAction,
+        click: AppGestureAction
+    ) {
+        self.left = left
+        self.right = right
+        self.up = up
+        self.down = down
+        self.click = click
+    }
 }
 
 public enum AppActionBackend: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -57,6 +122,7 @@ public enum AppScrollTransformMode: String, Codable, CaseIterable, Identifiable,
 }
 
 public enum AppSmoothScrollMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case displayPaced
     case ema
     case dampenSpikes
     case inertia
@@ -64,6 +130,7 @@ public enum AppSmoothScrollMode: String, Codable, CaseIterable, Identifiable, Se
     public var id: String { rawValue }
     public var title: String {
         switch self {
+        case .displayPaced: return "Display-paced"
         case .ema: return "Balanced (EMA)"
         case .dampenSpikes: return "Dampen free-spin spikes"
         case .inertia: return "Inertia (experimental)"
@@ -74,9 +141,8 @@ public enum AppSmoothScrollMode: String, Codable, CaseIterable, Identifiable, Se
 public struct AppSettings: Codable, Equatable, Sendable {
     public var threshold: Double
     public var buttons: AppButtonSettings
-    public var downAction: AppDownAction
+    public var gestures: AppGestureSettings
     public var invertY: Bool
-    public var invertDesktopGestureDirection: Bool
     public var actionBackend: AppActionBackend
     public var invertVerticalScroll: Bool
     public var invertHorizontalScroll: Bool
@@ -99,15 +165,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
             back: ConfigDefaults.backButton,
             forward: ConfigDefaults.forwardButton
         ),
-        downAction: .ctrlDown,
+        gestures: .default,
         invertY: ConfigDefaults.invertY,
-        invertDesktopGestureDirection: ConfigDefaults.invertDesktopGestureDirection,
-        actionBackend: .systemEvents,
+        actionBackend: ConfigDefaults.actionBackend,
         invertVerticalScroll: ConfigDefaults.invertVerticalScroll,
         invertHorizontalScroll: ConfigDefaults.invertHorizontalScroll,
         scrollMultiplier: ConfigDefaults.scrollMultiplier,
         smoothScroll: ConfigDefaults.smoothScroll,
-        smoothScrollMode: .ema,
+        smoothScrollMode: ConfigDefaults.smoothScrollMode,
         smoothScrollFactor: ConfigDefaults.smoothScrollFactor,
         scrollDeadzone: ConfigDefaults.scrollDeadzone,
         maxScrollStep: ConfigDefaults.maxScrollStep,
@@ -121,9 +186,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public init(
         threshold: Double,
         buttons: AppButtonSettings,
-        downAction: AppDownAction,
+        gestures: AppGestureSettings,
         invertY: Bool,
-        invertDesktopGestureDirection: Bool,
         actionBackend: AppActionBackend,
         invertVerticalScroll: Bool,
         invertHorizontalScroll: Bool,
@@ -141,9 +205,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     ) {
         self.threshold = threshold
         self.buttons = buttons
-        self.downAction = downAction
+        self.gestures = gestures
         self.invertY = invertY
-        self.invertDesktopGestureDirection = invertDesktopGestureDirection
         self.actionBackend = actionBackend
         self.invertVerticalScroll = invertVerticalScroll
         self.invertHorizontalScroll = invertHorizontalScroll
@@ -248,17 +311,14 @@ public struct AppSettingsStore: Sendable {
         }
 
         supplied.forEach { merged[$0.key] = $0.value }
+        merged["gestures"] = try JSONSerialization.jsonObject(
+            with: encoder.encode(AppGestureSettings(config: supplied))
+        )
         restoreUnknownEnum(
             "actionBackend",
             in: &merged,
             allowed: Set(AppActionBackend.allCases.map(\.rawValue)),
             fallback: AppSettings.default.actionBackend.rawValue
-        )
-        restoreUnknownEnum(
-            "downAction",
-            in: &merged,
-            allowed: Set(AppDownAction.allCases.map(\.rawValue)),
-            fallback: AppSettings.default.downAction.rawValue
         )
         restoreUnknownEnum(
             "scrollTransformMode",

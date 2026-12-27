@@ -1,19 +1,16 @@
 import CoreGraphics
 
-enum GestureAction: Equatable {
-    case controlArrow(ArrowDirection)
-    case disabledDown
-}
-
 enum ButtonDownDecision: Equatable {
     case beginGesture
     case suppressSideButton
-    case commandBracket(left: Bool)
+    case navigate(back: Bool)
     case passThrough
 }
 
 struct GestureState {
     static let staleHoldTimeout: CGEventTimestamp = 30_000_000_000
+    static let clickTimeout: CGEventTimestamp = 500_000_000
+    static let clickMovementLimit = 20.0
 
     private(set) var isActive = false
     private(set) var isConsumed = false
@@ -29,10 +26,10 @@ struct GestureState {
             return .beginGesture
         }
         if button == buttons.back {
-            return gestureActive ? .suppressSideButton : .commandBracket(left: true)
+            return gestureActive ? .suppressSideButton : .navigate(back: true)
         }
         if button == buttons.forward {
-            return gestureActive ? .suppressSideButton : .commandBracket(left: false)
+            return gestureActive ? .suppressSideButton : .navigate(back: false)
         }
         return .passThrough
     }
@@ -66,16 +63,20 @@ struct GestureState {
         return timestamp - startedAt >= timeout
     }
 
-    mutating func addMovement(to location: CGPoint, invertY: Bool) {
+    @discardableResult
+    mutating func addMovement(to location: CGPoint, invertY: Bool) -> (dx: Double, dy: Double) {
         guard isActive else {
-            return
+            return (0, 0)
         }
 
         let previousLocation = lastLocation ?? location
-        accumulatedDx += Double(location.x - previousLocation.x)
+        let dx = Double(location.x - previousLocation.x)
         let stepDy = Double(location.y - previousLocation.y)
-        accumulatedDy += invertY ? -stepDy : stepDy
+        let dy = invertY ? -stepDy : stepDy
+        accumulatedDx += dx
+        accumulatedDy += dy
         lastLocation = location
+        return (dx, dy)
     }
 
     mutating func addScroll(axis1: Double, axis2: Double) {
@@ -86,51 +87,44 @@ struct GestureState {
         accumulatedScrollX += axis2
     }
 
-    mutating func consumeAction(
-        threshold: Double,
-        downAction: DownAction,
-        invertDesktopDirection: Bool
-    ) -> GestureAction? {
+    /// A short press that barely moved. An abandoned slide is not a click.
+    func isClick(at timestamp: CGEventTimestamp) -> Bool {
+        guard isActive, !isConsumed, let startedAt, timestamp >= startedAt else {
+            return false
+        }
+        return timestamp - startedAt < Self.clickTimeout
+            && max(abs(accumulatedDx), abs(accumulatedDy)) < Self.clickMovementLimit
+            && accumulatedScrollX == 0 && accumulatedScrollY == 0
+    }
+
+    mutating func consumeDirection(threshold: Double) -> ArrowDirection? {
         guard isActive, !isConsumed else {
             return nil
         }
 
         let threshold = max(threshold, 1)
-        let physicalDirection: ArrowDirection?
+        let direction: ArrowDirection
         if accumulatedDx < -threshold {
-            physicalDirection = .left
+            direction = .left
         } else if accumulatedDx > threshold {
-            physicalDirection = .right
+            direction = .right
         } else if accumulatedDy < -threshold {
-            physicalDirection = .up
+            direction = .up
         } else if accumulatedDy > threshold {
-            physicalDirection = .down
+            direction = .down
         } else if accumulatedScrollX < -threshold {
-            physicalDirection = .left
+            direction = .left
         } else if accumulatedScrollX > threshold {
-            physicalDirection = .right
+            direction = .right
         } else if accumulatedScrollY < -threshold {
-            physicalDirection = .up
+            direction = .up
         } else if accumulatedScrollY > threshold {
-            physicalDirection = .down
+            direction = .down
         } else {
-            physicalDirection = nil
-        }
-
-        guard let physicalDirection else {
             return nil
         }
 
         isConsumed = true
-        switch physicalDirection {
-        case .left:
-            return .controlArrow(invertDesktopDirection ? .right : .left)
-        case .right:
-            return .controlArrow(invertDesktopDirection ? .left : .right)
-        case .up:
-            return .controlArrow(.up)
-        case .down:
-            return downAction == .ctrlDown ? .controlArrow(.down) : .disabledDown
-        }
+        return direction
     }
 }

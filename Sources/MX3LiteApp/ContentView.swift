@@ -27,7 +27,15 @@ struct ContentView: View {
             if phase == .active { model.refresh() }
         }
         .alert(item: $model.alert) { alert in
-            Alert(title: Text(alert.title), message: Text(alert.message), dismissButton: .default(Text("OK")))
+            if alert.offersAccessibilitySettings {
+                return Alert(
+                    title: Text(alert.title),
+                    message: Text(alert.message),
+                    primaryButton: .default(Text("Open Settings")) { model.openAccessibilitySettings() },
+                    secondaryButton: .cancel()
+                )
+            }
+            return Alert(title: Text(alert.title), message: Text(alert.message), dismissButton: .default(Text("OK")))
         }
     }
 
@@ -102,7 +110,7 @@ struct ContentView: View {
                         Text(backend.title).tag(backend)
                     }
                 }
-                Text("System Events remains the recommended backend for Spaces and Mission Control.")
+                Text("CGEvent is the default and responds faster. Try System Events if a gesture does nothing.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                 }
@@ -131,17 +139,23 @@ struct ContentView: View {
     private var gestures: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                SettingsSection(title: "Gesture button") {
+                SettingsSection(title: "Gesture actions") {
+                gesturePicker("Slide left", selection: $model.settings.gestures.left)
+                gesturePicker("Slide right", selection: $model.settings.gestures.right)
+                gesturePicker("Slide up", selection: $model.settings.gestures.up)
+                gesturePicker("Slide down", selection: $model.settings.gestures.down)
+                gesturePicker("Click", selection: $model.settings.gestures.click)
+                Text("Hold the gesture button and slide the mouse, or click the button without moving.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                }
+
+                Divider()
+                SettingsSection(title: "Movement") {
                 Stepper(value: $model.settings.threshold, in: 20...1000, step: 10) {
                     valueRow("Movement threshold", value: String(Int(model.settings.threshold)))
                 }
-                Toggle("Reverse left and right desktop direction", isOn: $model.settings.invertDesktopGestureDirection)
                 Toggle("Reverse vertical gesture direction", isOn: $model.settings.invertY)
-                Picker("Down gesture", selection: $model.settings.downAction) {
-                    ForEach(AppDownAction.allCases) { action in
-                        Text(action.title).tag(action)
-                    }
-                }
                 }
 
                 Divider()
@@ -187,6 +201,7 @@ struct ContentView: View {
                 Stepper(value: $model.settings.maxScrollStep, in: 1...100, step: 1) {
                     valueRow("Maximum step", value: String(Int(model.settings.maxScrollStep)))
                 }
+                .help("Caps in-place scroll steps. Display-paced vertical scrolling uses its own distance curve.")
                 }
 
                 Divider()
@@ -275,6 +290,20 @@ struct ContentView: View {
         case .stopped: return .secondary
         case .loading: return .orange
         case .unavailable: return .red
+        }
+    }
+
+    private func gesturePicker(_ title: String, selection: Binding<AppGestureAction>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Picker(title, selection: selection) {
+                ForEach(AppGestureAction.allCases) { action in
+                    Text(action.title).tag(action)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 220, alignment: .trailing)
         }
     }
 

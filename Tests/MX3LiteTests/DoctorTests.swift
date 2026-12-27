@@ -76,4 +76,15 @@ final class DoctorTests: XCTestCase {
             .targetMismatch(actual: actual.path, expected: expected.path)
         )
     }
+
+    func testWorkerExitNamesPermissionOnlyWhenItIsMissing() {
+        let refused = CLIError.workerExited(accessibilityGranted: false)
+        XCTAssertEqual(refused.exitCode, CLIError.permissionExitCode)
+        XCTAssertTrue(refused.message.contains("Accessibility"))
+        XCTAssertTrue(refused.message.contains("older build"))
+
+        let other = CLIError.workerExited(accessibilityGranted: true)
+        XCTAssertEqual(other.exitCode, 1)
+        XCTAssertFalse(other.message.contains("Accessibility"))
+    }
 }

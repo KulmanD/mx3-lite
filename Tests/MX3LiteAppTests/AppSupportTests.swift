@@ -29,13 +29,13 @@ final class AppSupportTests: XCTestCase {
         let appData = try encoder.encode(AppSettings.default)
         let cliConfig = try JSONDecoder().decode(AppConfig.self, from: appData)
         XCTAssertEqual(cliConfig.buttons.gesture, 5)
-        XCTAssertEqual(cliConfig.actionBackend, .systemEvents)
+        XCTAssertEqual(cliConfig.actionBackend, .cgEvent)
         XCTAssertEqual(cliConfig.scrollTransformMode, .mxMasterOnly)
 
         let cliData = try encoder.encode(AppConfig.default)
         let appConfig = try JSONDecoder().decode(AppSettings.self, from: cliData)
         XCTAssertEqual(appConfig.buttons, AppButtonSettings(gesture: 5, back: 3, forward: 4))
-        XCTAssertEqual(appConfig.actionBackend, .systemEvents)
+        XCTAssertEqual(appConfig.actionBackend, .cgEvent)
         XCTAssertEqual(appConfig.scrollTransformMode, .mxMasterOnly)
         XCTAssertTrue(try jsonObject(appData).isEqual(jsonObject(cliData)))
     }
@@ -70,8 +70,41 @@ final class AppSupportTests: XCTestCase {
         XCTAssertEqual(loaded.buttons.gesture, 5)
         XCTAssertNil(loaded.buttons.back)
         XCTAssertNil(loaded.buttons.forward)
-        XCTAssertEqual(loaded.actionBackend, .systemEvents)
+        XCTAssertEqual(loaded.actionBackend, .cgEvent)
         XCTAssertEqual(loaded.scrollTransformMode, .mxMasterOnly)
+    }
+
+    func testAppAndWorkerReadGesturesTheSameWay() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let store = AppSettingsStore(homeDirectory: home)
+        try FileManager.default.createDirectory(
+            at: store.configURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let files = [
+            #"{}"#,
+            #"{"invertDesktopGestureDirection":true,"downAction":"ctrlDown"}"#,
+            #"{"invertDesktopGestureDirection":false,"downAction":"disabled"}"#,
+            #"{"downAction":"disabled","gestures":{"left":"showDesktop","up":"unknown","click":"missionControl"}}"#,
+            #"{"gestures":7}"#
+        ]
+        for file in files {
+            try Data(file.utf8).write(to: store.configURL)
+            let app = try store.loadOrCreate().settings
+            let worker = try JSONDecoder().decode(AppConfig.self, from: Data(file.utf8))
+            let encoder = JSONEncoder()
+            XCTAssertTrue(
+                try jsonObject(encoder.encode(app.gestures)).isEqual(jsonObject(encoder.encode(worker.gestures))),
+                file
+            )
+
+            // Saving from the app must not change what the worker does.
+            try store.save(app)
+            let saved = try Data(contentsOf: store.configURL)
+            XCTAssertEqual(try JSONDecoder().decode(AppConfig.self, from: saved).gestures, worker.gestures, file)
+            XCTAssertNil(try jsonObject(saved)["downAction"], file)
+        }
     }
 
     func testWorkerStatusParserHandlesRunningStoppedAndUnknownOutput() {
@@ -99,6 +132,15 @@ final class AppSupportTests: XCTestCase {
             )),
             .unknown("missing helper")
         )
+    }
+
+    func testAppRecognizesTheHelpersPermissionExitCode() {
+        func result(_ code: Int) -> HelperCommandResult {
+            HelperCommandResult(exitCode: Int32(code), standardOutput: "", standardError: "")
+        }
+        XCTAssertTrue(result(CLIError.permissionExitCode).needsPermission)
+        XCTAssertFalse(result(1).needsPermission)
+        XCTAssertFalse(result(0).needsPermission)
     }
 
     private func jsonObject(_ data: Data) throws -> NSDictionary {

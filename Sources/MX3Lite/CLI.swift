@@ -1,3 +1,4 @@
+import CoreGraphics
 import Darwin
 import Foundation
 
@@ -190,7 +191,7 @@ struct CLI {
         usleep(150_000)
         if !lifecycle.isAlive(identity) {
             lifecycle.removeMetadata(ifOwnedBy: identity)
-            throw CLIError("worker exited immediately. Check macOS permissions or run mx3-lite run --debug.")
+            throw CLIError.workerExited(accessibilityGranted: CGPreflightPostEventAccess())
         }
 
         print("mx3-lite started (pid \(process.processIdentifier))")
@@ -350,24 +351,18 @@ struct CLI {
         }
 
         let mapper = GestureMapper(config: config, logger: logger, liveEventDebug: debug, mxMasterRegistry: mxMasterRegistry)
-        let eventTap = try MouseEventTap(
-            mode: .map(mapper),
-            eventTypes: debug ? nil : mapper.primaryEventTypes
-        )
-        let movementEventTap = try makeMovementEventTap(for: mapper, shouldCreate: !debug)
+        let taps = try MappingTaps(mapper: mapper, registry: mxMasterRegistry, liveDebug: debug)
 
         let signalController = SignalController()
         signalController.start {
             logger.log("foreground worker stopping")
-            eventTap.stop()
-            movementEventTap?.stop()
+            taps.stop()
             mxMasterRegistry.stop()
             CFRunLoopStop(CFRunLoopGetMain())
         }
 
-        movementEventTap?.start(enabled: false)
-        eventTap.start()
-        CFRunLoopRun()
+        taps.start()
+        withExtendedLifetime(signalController) { CFRunLoopRun() }
     }
 
     private func runWorker(debug: Bool) throws {
@@ -398,40 +393,19 @@ struct CLI {
         }
 
         let mapper = GestureMapper(config: config, logger: logger, liveEventDebug: false, mxMasterRegistry: mxMasterRegistry)
-        let eventTap = try MouseEventTap(mode: .map(mapper), eventTypes: mapper.primaryEventTypes)
-        let movementEventTap = try makeMovementEventTap(for: mapper, shouldCreate: true)
+        let taps = try MappingTaps(mapper: mapper, registry: mxMasterRegistry, liveDebug: false)
 
         let signalController = SignalController()
         signalController.start {
             logger.log("worker stopping")
-            eventTap.stop()
-            movementEventTap?.stop()
+            taps.stop()
             mxMasterRegistry.stop()
             lifecycle.removeMetadata(ifOwnedBy: workerIdentity)
             CFRunLoopStop(CFRunLoopGetMain())
         }
 
-        movementEventTap?.start(enabled: false)
-        eventTap.start()
-        CFRunLoopRun()
-    }
-
-    private func makeMovementEventTap(
-        for mapper: GestureMapper,
-        shouldCreate: Bool
-    ) throws -> MouseEventTap? {
-        guard shouldCreate, !mapper.movementEventTypes.isEmpty else {
-            return nil
-        }
-
-        let movementEventTap = try MouseEventTap(
-            mode: .map(mapper),
-            eventTypes: mapper.movementEventTypes
-        )
-        mapper.onGestureActivityChanged = { [weak movementEventTap] isActive in
-            movementEventTap?.setEnabled(isActive)
-        }
-        return movementEventTap
+        taps.start()
+        withExtendedLifetime(signalController) { CFRunLoopRun() }
     }
 
     private func currentLivePID() throws -> pid_t? {

@@ -74,11 +74,20 @@ The starting point is the current implementation, not a new driver:
   restart. No HID++ command layer, haptic controller, radial menu, or app profile
   engine is implemented.
 
-`mxMasterOnly` is also a heuristic: CGEvent has no reliable per-device
-vendor/product identity here. The registry excludes continuous scrolling, but
-can classify another mouse's non-continuous scrolling while an MX Master is
-connected. MX4 work must test mixed-device setups and must not claim perfect
-device isolation from the current code.
+Device isolation uses the sender that macOS attaches to most hardware mouse
+events. [`EventOrigin.swift`](../Sources/MX3Lite/EventOrigin.swift) reads it from an
+undocumented CGEvent field and looks up that device's vendor and product name, so
+buttons and scrolling from an identified second mouse are left alone. Two cases
+remain imperfect:
+
+- **No sender.** This can happen with Bluetooth mice and on macOS 27. The worker
+  then falls back to a heuristic, and `mxMasterOnly` can still transform another
+  mouse's non-continuous scrolling while an MX Master is connected.
+- **USB receiver.** The receiver hides which mouse is paired with it. Its buttons
+  are accepted, but its scrolling is not transformed in `mxMasterOnly` mode.
+
+MX4 work must test mixed-device setups over each transport and must not claim
+perfect device isolation from the current code.
 
 ## Layered feature selection
 
